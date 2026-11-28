@@ -8,19 +8,21 @@ mod input;
 mod locale;
 mod os;
 mod renderer;
+mod settings;
 mod vt;
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use fonts::{
-    DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT, FontPreset, MAX_FONT_SIZE, MIN_FONT_SIZE,
-    build_terminal_font, layout_cells, string_cell_width,
+    DEFAULT_FONT_SIZE, FontPreset, FontSettings, MAX_FONT_FAMILY_LENGTH, clamp_font_size,
+    clamp_line_height, layout_cells, string_cell_width,
 };
 use ghostty_vt::key::{Key as VtKey, Mods as VtMods};
 use ghostty_vt::mouse::{
     Action as VtMouseAction, Button as VtMouseButton, EncoderSize as VtMouseSize,
 };
+use ghostty_vt::render::CursorVisualStyle;
 use ghostty_vt::screen::Screen;
 use ghostty_vt::terminal::ScrollViewport;
 use gpui::{
@@ -42,10 +44,8 @@ use renderer::{
     ImeOverlayState, PreparedTerminalFrame, RenderCacheMode, RenderStyleConfig, RowShapeCache,
     measure_cell_metrics, paint_terminal_frame,
 };
-use vt::{
-    DEFAULT_SCROLLBACK_LINES, MAX_GRID_DIMENSION, MAX_SCROLLBACK_LINES, VtTerminal,
-    current_rss_mib, make_10k_payload,
-};
+use settings::{DEFAULT_THEME, MAX_SCROLLBACK_LINES, MIN_SCROLLBACK_LINES, VtSettings};
+use vt::{MAX_GRID_DIMENSION, VtTerminal, current_rss_mib, make_10k_payload};
 
 actions!(
     gpui_poc,
@@ -60,10 +60,10 @@ actions!(
     ]
 );
 
-const BG_PRIMARY: u32 = 0x09090b;
+const BG_PRIMARY: u32 = DEFAULT_THEME.background;
 const BG_SURFACE: u32 = 0x18181b;
 const BORDER_SUBTLE: u32 = 0x27272a;
-const FG_PRIMARY: u32 = 0xf4f4f5;
+const FG_PRIMARY: u32 = DEFAULT_THEME.foreground;
 const FG_MUTED: u32 = 0xa1a1aa;
 const ACCENT_BLUE: u32 = 0x3b82f6;
 const ACCENT_GREEN: u32 = 0x22c55e;
@@ -144,9 +144,9 @@ struct CliConfig {
     mode: RunMode,
     cols: u16,
     rows: u16,
-    font_preset: FontPreset,
-    font_size: f32,
-    scrollback_lines: usize,
+    font: FontSettings,
+    terminal: VtSettings,
+    cwd: Option<String>,
     render_mode: RenderCacheMode,
     minimal: bool,
     wrap_iutf8: bool,
@@ -159,9 +159,9 @@ impl CliConfig {
         let mut mode = RunMode::LiveTerminal;
         let mut cols = 106u16;
         let mut rows = 32u16;
-        let mut font_preset = FontPreset::Default;
-        let mut font_size = DEFAULT_FONT_SIZE;
-        let mut scrollback_lines = DEFAULT_SCROLLBACK_LINES;
+        let mut font = FontSettings::default();
+        let mut terminal = VtSettings::default();
+        let mut cwd = None;
         let mut render_mode = RenderCacheMode::DirtyRowCache;
         let mut minimal = false;
         let mut wrap_iutf8 = true;
@@ -195,19 +195,76 @@ impl CliConfig {
                         .and_then(|s| s.parse::<f32>().ok())
                         .filter(|size| size.is_finite())
                     {
-                        font_size = v.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+                        font.font_size = clamp_font_size(v);
                         i += 1;
                     }
                 }
                 "--font-preset" => {
                     if let Some(v) = args.get(i + 1).and_then(|s| FontPreset::from_cli_name(s)) {
-                        font_preset = v;
+                        font.preset = v;
+                        font.family = None;
+                        i += 1;
+                    }
+                }
+                "--font-family" => {
+                    if let Some(family) = args.get(i + 1).map(|s| s.trim()).filter(|s| {
+                        !s.is_empty()
+                            && !s.starts_with("--")
+                            && s.encode_utf16().count() <= MAX_FONT_FAMILY_LENGTH
+                    }) {
+                        font.family = Some(family.to_owned());
+                        i += 1;
+                    }
+                }
+                "--line-height" => {
+                    if let Some(height) = args
+                        .get(i + 1)
+                        .and_then(|s| s.parse::<f32>().ok())
+                        .filter(|height| height.is_finite())
+                    {
+                        font.line_height = clamp_line_height(height);
+                        i += 1;
+                    }
+                }
+                "--no-nerd-font-fallback" => font.nerd_font_fallback = false,
+                "--no-mac-option-as-meta" => terminal.mac_option_as_meta = false,
+                "--suppress-auto-replies" => terminal.suppress_auto_replies = true,
+                "--cursor-style" => {
+                    if let Some(style) = args.get(i + 1).and_then(|s| match s.as_str() {
+                        "auto" => Some(None),
+                        "block" => Some(Some(CursorVisualStyle::Block)),
+                        "bar" => Some(Some(CursorVisualStyle::Bar)),
+                        "underline" => Some(Some(CursorVisualStyle::Underline)),
+                        _ => None,
+                    }) {
+                        terminal.cursor_style = style;
+                        i += 1;
+                    }
+                }
+                "--cursor-blink" => {
+                    if let Some(blink) = args.get(i + 1).and_then(|s| match s.as_str() {
+                        "auto" => Some(None),
+                        "on" => Some(Some(true)),
+                        "off" => Some(Some(false)),
+                        _ => None,
+                    }) {
+                        terminal.cursor_blink = blink;
+                        i += 1;
+                    }
+                }
+                "--cwd" => {
+                    if let Some(path) = args
+                        .get(i + 1)
+                        .filter(|path| !path.is_empty() && !path.starts_with("--"))
+                    {
+                        cwd = Some(path.clone());
                         i += 1;
                     }
                 }
                 "--scrollback-lines" => {
                     if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {
-                        scrollback_lines = v.min(MAX_SCROLLBACK_LINES);
+                        terminal.scrollback_lines =
+                            v.clamp(MIN_SCROLLBACK_LINES, MAX_SCROLLBACK_LINES);
                         i += 1;
                     }
                 }
@@ -251,9 +308,9 @@ impl CliConfig {
             mode,
             cols,
             rows,
-            font_preset,
-            font_size,
-            scrollback_lines,
+            font,
+            terminal,
+            cwd,
             render_mode,
             minimal,
             wrap_iutf8,
@@ -302,15 +359,10 @@ impl LiveTerminalView {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle);
 
-        let style = RenderStyleConfig {
-            preset: config.font_preset,
-            nerd_font_fallback: true,
-            font_size: config.font_size,
-            line_height: DEFAULT_LINE_HEIGHT,
-        };
+        let style = RenderStyleConfig::new(config.font.clone());
         let metrics = measure_cell_metrics(window.text_system(), &style);
-        let vt = VtTerminal::new(config.cols, config.rows, config.scrollback_lines)
-            .expect("create VtTerminal");
+        let vt =
+            VtTerminal::new(config.cols, config.rows, config.terminal).expect("create VtTerminal");
         let cache = RowShapeCache::new(config.render_mode);
 
         let mut view = Self {
@@ -387,7 +439,7 @@ impl LiveTerminalView {
         self.shutdown();
         self.session_closed = None;
         self.session_error = None;
-        self.vt = VtTerminal::new(self.vt.cols(), self.vt.rows(), self.config.scrollback_lines)
+        self.vt = VtTerminal::new(self.vt.cols(), self.vt.rows(), self.config.terminal)
             .expect("recreate VtTerminal");
         self.cache.clear();
         self.presented_frame = None;
@@ -402,11 +454,11 @@ impl LiveTerminalView {
         let env = os::build_child_shell_env(shell);
         let opts = HerdrStartOptions {
             argv: Some(argv),
-            cwd: None,
+            cwd: self.config.cwd.clone(),
             env,
             cols: self.vt.cols(),
             rows: self.vt.rows(),
-            history_lines: self.config.scrollback_lines,
+            history_lines: self.config.terminal.scrollback_lines,
             wrap_iutf8: self.config.wrap_iutf8,
         };
 
@@ -469,13 +521,13 @@ impl LiveTerminalView {
         let opts = HerdrStartOptions {
             cols,
             rows,
-            history_lines: self.config.scrollback_lines,
+            history_lines: self.config.terminal.scrollback_lines,
             ..HerdrStartOptions::default()
         };
         match guard.reattach(opts) {
             Ok((handle, stream)) => {
                 self.mouse_presses.clear();
-                self.vt = VtTerminal::new(cols, rows, self.config.scrollback_lines)
+                self.vt = VtTerminal::new(cols, rows, self.config.terminal)
                     .expect("reset VT before replay");
                 self.cache.clear();
                 self.presented_frame = None;
@@ -666,27 +718,29 @@ impl LiveTerminalView {
                 cx.notify();
             }
             TerminalAppAction::ZoomIn => {
-                self.style.font_size = (self.style.font_size + 1.0).min(MAX_FONT_SIZE);
+                self.style.settings.font_size =
+                    clamp_font_size(self.style.settings.font_size + 1.0);
                 self.cache.clear();
                 cx.notify();
             }
             TerminalAppAction::ZoomOut => {
-                self.style.font_size = (self.style.font_size - 1.0).max(MIN_FONT_SIZE);
+                self.style.settings.font_size =
+                    clamp_font_size(self.style.settings.font_size - 1.0);
                 self.cache.clear();
                 cx.notify();
             }
             TerminalAppAction::ZoomReset => {
-                self.style.font_size = DEFAULT_FONT_SIZE;
+                self.style.settings.font_size = DEFAULT_FONT_SIZE;
                 self.cache.clear();
                 cx.notify();
             }
             TerminalAppAction::CycleFont => {
-                self.style.preset = self.style.preset.next();
+                self.style.set_preset(self.style.settings.preset.next());
                 self.cache.clear();
                 cx.notify();
             }
             TerminalAppAction::ToggleNerdFallback => {
-                self.style.nerd_font_fallback = !self.style.nerd_font_fallback;
+                self.style.toggle_nerd_fallback();
                 self.cache.clear();
                 cx.notify();
             }
@@ -723,7 +777,7 @@ impl LiveTerminalView {
             &event.keystroke,
             is_composing,
             has_selection,
-            self.vt.mac_option_as_alt,
+            self.vt.mac_option_as_meta(),
         ) {
             KeyDispatchDecision::PassToIme => {
                 // Propagate to NSTextInputContext -> EntityInputHandler
@@ -995,7 +1049,7 @@ impl LiveTerminalView {
     }
 
     fn current_ime_font(&self) -> Font {
-        build_terminal_font(self.style.preset, self.style.nerd_font_fallback)
+        self.style.fonts.regular.clone()
     }
 
     fn sync_resize_if_needed(
@@ -1168,7 +1222,7 @@ impl EntityInputHandler for LiveTerminalView {
             } else {
                 fresh_line = window.text_system().shape_line(
                     SharedString::from(preedit.to_owned()),
-                    px(self.style.font_size),
+                    px(self.style.settings.font_size),
                     &[TextRun {
                         len: preedit.len(),
                         font: self.current_ime_font(),
@@ -1367,8 +1421,7 @@ impl Element for LiveTerminalElement {
         );
 
         let scale_factor = window.scale_factor();
-        let style_cfg = self.view.read(cx).style.clone();
-        let metrics = measure_cell_metrics(window.text_system(), &style_cfg);
+        let metrics = measure_cell_metrics(window.text_system(), &self.view.read(cx).style);
         let cell_w = f32::from(metrics.cell_width);
         let row_h = f32::from(metrics.row_height);
 
@@ -1433,7 +1486,7 @@ impl Element for LiveTerminalElement {
                 v.ime.marked_range.clone(),
                 v.ime.selected_range.clone(),
                 v.current_ime_font(),
-                v.style.font_size,
+                v.style.settings.font_size,
             )
         };
 
@@ -1521,7 +1574,8 @@ impl Render for LiveTerminalView {
                     .border_color(rgb(BORDER_SUBTLE))
                     .text_size(px(11.5))
                     .children(FontPreset::ALL.into_iter().map(|preset| {
-                        let selected = self.style.preset == preset;
+                        let selected = self.style.settings.family.is_none()
+                            && self.style.settings.preset == preset;
                         div()
                             .id(SharedString::from(format!(
                                 "live-preset-{}",
@@ -1535,7 +1589,7 @@ impl Render for LiveTerminalView {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, window, cx| {
-                                    this.style.preset = preset;
+                                    this.style.set_preset(preset);
                                     this.cache.clear();
                                     window.focus(&this.focus_handle);
                                     cx.stop_propagation();
@@ -1552,7 +1606,7 @@ impl Render for LiveTerminalView {
                             .py_0p5()
                             .rounded_sm()
                             .cursor_pointer()
-                            .bg(rgb(if self.style.nerd_font_fallback {
+                            .bg(rgb(if self.style.settings.nerd_font_fallback {
                                 ACCENT_GREEN
                             } else {
                                 BORDER_SUBTLE
@@ -1560,14 +1614,14 @@ impl Render for LiveTerminalView {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, window, cx| {
-                                    this.style.nerd_font_fallback = !this.style.nerd_font_fallback;
+                                    this.style.toggle_nerd_fallback();
                                     this.cache.clear();
                                     window.focus(&this.focus_handle);
                                     cx.stop_propagation();
                                     cx.notify();
                                 }),
                             )
-                            .child(if self.style.nerd_font_fallback {
+                            .child(if self.style.settings.nerd_font_fallback {
                                 self.locale.label("Nerd Font: on", "Nerd Font: 有効")
                             } else {
                                 self.locale.label("Nerd Font: off", "Nerd Font: 無効")
@@ -1762,8 +1816,18 @@ fn main() {
     let started_at = Instant::now();
 
     Application::new().run(move |cx: &mut App| {
-        #[cfg(target_os = "linux")]
-        fonts::init_linux_font_families(cx.text_system().all_font_names());
+        let mut cfg = cfg;
+        if cfg!(target_os = "linux") || cfg.font.family.is_some() {
+            let installed = cx.text_system().all_font_names();
+            if let Some(family) = &mut cfg.font.family {
+                cfg.font.family = installed
+                    .iter()
+                    .find(|name| name.eq_ignore_ascii_case(family))
+                    .cloned();
+            }
+            #[cfg(target_os = "linux")]
+            fonts::init_linux_font_families(installed);
+        }
 
         {
             let exit_signal = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -1808,8 +1872,8 @@ fn main() {
             cx.on_action(|_: &QuitPoc, cx| cx.quit());
         }
 
-        let est_cell_w = cfg.font_size * 0.6025;
-        let est_row_h = (cfg.font_size * DEFAULT_LINE_HEIGHT).ceil();
+        let est_cell_w = cfg.font.font_size * 0.6025;
+        let est_row_h = (cfg.font.font_size * cfg.font.line_height).ceil();
         let win_size = match cfg.mode {
             RunMode::LiveTerminal => {
                 let w = (cfg.cols as f32 * est_cell_w + TERM_PAD_X * 2.0 + 4.0).ceil();
@@ -1906,8 +1970,59 @@ mod tests {
         .map(str::to_owned);
         let config = CliConfig::parse(&args);
         assert_eq!((config.cols, config.rows), (MAX_GRID_DIMENSION, 1));
-        assert_eq!(config.scrollback_lines, MAX_SCROLLBACK_LINES);
-        assert_eq!(config.font_size, DEFAULT_FONT_SIZE);
+        assert_eq!(config.terminal.scrollback_lines, MAX_SCROLLBACK_LINES);
+        assert_eq!(config.font.font_size, DEFAULT_FONT_SIZE);
+    }
+
+    #[test]
+    fn internal_terminal_settings_use_defaults_and_tauri_bounds() {
+        let defaults = CliConfig::parse(&["uiterm".into()]);
+        assert_eq!(defaults.font.font_size, 14.0);
+        assert_eq!(defaults.font.line_height, 1.25);
+        assert!(defaults.font.nerd_font_fallback);
+        assert_eq!(defaults.terminal.scrollback_lines, 2_000);
+        assert!(defaults.terminal.cursor_style.is_none());
+        assert!(defaults.terminal.cursor_blink.is_none());
+        assert!(defaults.terminal.mac_option_as_meta);
+
+        let args = [
+            "uiterm",
+            "--font-size",
+            "7.9",
+            "--line-height",
+            "2.1",
+            "--scrollback-lines",
+            "10",
+            "--font-family",
+            "JetBrains Mono",
+            "--no-nerd-font-fallback",
+            "--cursor-style",
+            "underline",
+            "--cursor-blink",
+            "off",
+            "--no-mac-option-as-meta",
+            "--suppress-auto-replies",
+            "--cwd",
+            "/tmp",
+            "--shell",
+            "/bin/sh",
+        ]
+        .map(str::to_owned);
+        let config = CliConfig::parse(&args);
+        assert_eq!(config.font.font_size, 8.0);
+        assert_eq!(config.font.line_height, 2.0);
+        assert_eq!(config.terminal.scrollback_lines, 100);
+        assert_eq!(config.font.family.as_deref(), Some("JetBrains Mono"));
+        assert!(!config.font.nerd_font_fallback);
+        assert_eq!(
+            config.terminal.cursor_style,
+            Some(CursorVisualStyle::Underline)
+        );
+        assert_eq!(config.terminal.cursor_blink, Some(false));
+        assert!(!config.terminal.mac_option_as_meta);
+        assert!(config.terminal.suppress_auto_replies);
+        assert_eq!(config.cwd.as_deref(), Some("/tmp"));
+        assert_eq!(config.cmd_argv.unwrap(), ["/bin/sh", "-l"]);
     }
 
     #[test]

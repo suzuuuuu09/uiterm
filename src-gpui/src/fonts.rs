@@ -6,6 +6,44 @@ pub const DEFAULT_FONT_SIZE: f32 = 14.0;
 pub const DEFAULT_LINE_HEIGHT: f32 = 1.25;
 pub const MIN_FONT_SIZE: f32 = 8.0;
 pub const MAX_FONT_SIZE: f32 = 48.0;
+pub const MIN_LINE_HEIGHT: f32 = 1.0;
+pub const MAX_LINE_HEIGHT: f32 = 2.0;
+pub const MAX_FONT_FAMILY_LENGTH: usize = 512;
+
+#[derive(Debug, Clone)]
+pub struct FontSettings {
+    pub preset: FontPreset,
+    pub family: Option<String>,
+    pub nerd_font_fallback: bool,
+    pub font_size: f32,
+    pub line_height: f32,
+}
+
+impl Default for FontSettings {
+    fn default() -> Self {
+        Self {
+            preset: FontPreset::Default,
+            family: None,
+            nerd_font_fallback: true,
+            font_size: DEFAULT_FONT_SIZE,
+            line_height: DEFAULT_LINE_HEIGHT,
+        }
+    }
+}
+
+pub fn clamp_font_size(size: f32) -> f32 {
+    (size * 2.0)
+        .round()
+        .clamp(MIN_FONT_SIZE * 2.0, MAX_FONT_SIZE * 2.0)
+        / 2.0
+}
+
+pub fn clamp_line_height(height: f32) -> f32 {
+    (height * 100.0)
+        .round()
+        .clamp(MIN_LINE_HEIGHT * 100.0, MAX_LINE_HEIGHT * 100.0)
+        / 100.0
+}
 
 /// Nerd Font / symbol PUA fallback chain (aligned with src/terminal/fonts.ts).
 pub const NERD_FONT_FALLBACKS: &[&str] = &[
@@ -122,32 +160,31 @@ fn linux_primary_family(preferred: &'static str, families: Option<&[String]>) ->
 
 /// Builds a GPUI `Font` with deduplicated Nerd Font, Japanese, and Emoji fallbacks.
 pub fn build_terminal_font(preset: FontPreset, nerd_font_fallback: bool) -> Font {
-    build_terminal_font_styled(preset, nerd_font_fallback, false, false)
+    build_configured_font(preset, nerd_font_fallback, None)
 }
 
-/// Builds a GPUI `Font` with bold/italic variants and deduplicated fallbacks.
-pub fn build_terminal_font_styled(
+pub fn build_configured_font(
     preset: FontPreset,
     nerd_font_fallback: bool,
-    bold: bool,
-    italic: bool,
+    family: Option<&str>,
 ) -> Font {
     #[cfg(target_os = "linux")]
     let linux_families = Some(LINUX_FONT_FAMILIES.get().map(Vec::as_slice));
     #[cfg(not(target_os = "linux"))]
     let linux_families = None;
-    build_font(preset, nerd_font_fallback, bold, italic, linux_families)
+    build_font(preset, nerd_font_fallback, family, linux_families)
 }
 
 fn build_font(
     preset: FontPreset,
     nerd_font_fallback: bool,
-    bold: bool,
-    italic: bool,
+    family: Option<&str>,
     linux_families: Option<Option<&[String]>>,
 ) -> Font {
     let preferred = preset.primary_family();
-    let primary = linux_families.map_or(preferred, |fonts| linux_primary_family(preferred, fonts));
+    let preset_primary =
+        linux_families.map_or(preferred, |fonts| linux_primary_family(preferred, fonts));
+    let primary = family.unwrap_or(preset_primary);
     let mut fallbacks: Vec<String> = Vec::new();
     let mut push_unique = |name: &str| {
         if !name.eq_ignore_ascii_case(primary)
@@ -159,6 +196,7 @@ fn build_font(
         }
     };
 
+    push_unique(preset_primary);
     if preset == FontPreset::Default {
         push_unique("JetBrains Mono");
         push_unique("Monaco");
@@ -181,19 +219,11 @@ fn build_font(
     }
 
     Font {
-        family: primary.into(),
+        family: family.map_or_else(|| preset_primary.into(), |name| name.to_owned().into()),
         features: FontFeatures::default(),
         fallbacks: Some(FontFallbacks::from_fonts(fallbacks)),
-        weight: if bold {
-            FontWeight::BOLD
-        } else {
-            FontWeight::NORMAL
-        },
-        style: if italic {
-            FontStyle::Italic
-        } else {
-            FontStyle::Normal
-        },
+        weight: FontWeight::NORMAL,
+        style: FontStyle::Normal,
     }
 }
 
@@ -258,16 +288,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn configured_family_precedes_platform_and_specialized_fallbacks() {
+        let font = build_font(FontPreset::Menlo, true, Some("Custom Mono"), None);
+        assert_eq!(font.family.as_ref(), "Custom Mono");
+        let fallbacks = font.fallbacks.unwrap();
+        let families = fallbacks.fallback_list();
+        assert_eq!(families[0], "Menlo");
+        assert!(
+            families
+                .iter()
+                .any(|family| family == "Symbols Nerd Font Mono")
+        );
+        assert!(families.iter().any(|family| family == "Hiragino Sans"));
+        assert!(families.iter().any(|family| family == "Apple Color Emoji"));
+    }
+
+    #[test]
+    fn typography_rounds_at_the_same_precision_as_tauri() {
+        assert_eq!(clamp_font_size(70.0), 48.0);
+        assert_eq!(clamp_font_size(14.26), 14.5);
+        assert_eq!(clamp_line_height(0.5), 1.0);
+        assert_eq!(clamp_line_height(1.327), 1.33);
+    }
+
+    #[test]
     fn linux_font_builder_deduplicates_the_resolved_primary_and_toggles_nerd_fallbacks() {
         let installed = ["JetBrains Mono".to_owned()];
         for nerd in [false, true] {
-            let font = build_font(
-                FontPreset::Default,
-                nerd,
-                false,
-                false,
-                Some(Some(&installed)),
-            );
+            let font = build_font(FontPreset::Default, nerd, None, Some(Some(&installed)));
             assert_eq!(font.family.as_ref(), "JetBrains Mono");
             let fallbacks = font.fallbacks.unwrap();
             let list = fallbacks.fallback_list();

@@ -18,6 +18,10 @@ mod herdr;
 #[path = "../src/vt.rs"]
 mod vt;
 
+#[allow(dead_code)]
+#[path = "../src/settings.rs"]
+mod settings;
+
 use herdr::{HerdrGuard, HerdrOutputStream, HerdrStartOptions, SessionOutput};
 
 async fn recv_output(stream: &mut HerdrOutputStream) -> Option<SessionOutput> {
@@ -327,7 +331,15 @@ fn installed_clis_fish_nvim_codex_and_resize_altscreen_work_in_isolated_pty() {
                 .expect("credit Neovim startup output");
             raw_bytes.extend_from_slice(&bytes);
         }
-        let mut terminal = vt::VtTerminal::new(80, 24, 200).expect("VT terminal");
+        let mut terminal = vt::VtTerminal::new(
+            80,
+            24,
+            crate::settings::VtSettings {
+                scrollback_lines: 200,
+                ..Default::default()
+            },
+        )
+        .expect("VT terminal");
         let enter = b"\x1b[?1049h";
         let switch = raw_bytes
             .windows(enter.len())

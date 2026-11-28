@@ -1,6 +1,7 @@
 //! Development-only font, IME and performance probes.
 
 use super::*;
+use crate::fonts::{DEFAULT_LINE_HEIGHT, MAX_FONT_SIZE, MIN_FONT_SIZE, build_terminal_font};
 
 struct ProbeCase {
     label: &'static str,
@@ -159,9 +160,9 @@ impl GpuiPocView {
 
         Self {
             focus_handle,
-            preset: cfg.font_preset,
-            nerd_font_fallback: true,
-            font_size: cfg.font_size,
+            preset: cfg.font.preset,
+            nerd_font_fallback: cfg.font.nerd_font_fallback,
+            font_size: cfg.font.font_size,
             ime: ImeBuffer::new(),
             last_ime_bounds: None,
             last_ime_line: None,
@@ -173,13 +174,8 @@ impl GpuiPocView {
     }
 
     fn init_bench_state(cfg: &CliConfig, started_at: Instant) -> BenchState {
-        let style = RenderStyleConfig {
-            preset: cfg.font_preset,
-            nerd_font_fallback: true,
-            font_size: cfg.font_size,
-            line_height: DEFAULT_LINE_HEIGHT,
-        };
-        let mut vt = VtTerminal::new(cfg.cols, cfg.rows, cfg.scrollback_lines).expect("vt new");
+        let style = RenderStyleConfig::new(cfg.font.clone());
+        let mut vt = VtTerminal::new(cfg.cols, cfg.rows, cfg.terminal).expect("vt new");
         let cache = RowShapeCache::new(cfg.render_mode);
         let mut aux_metric_ms = 0.0;
         let mut aux_bytes = 0usize;
@@ -219,7 +215,7 @@ impl GpuiPocView {
                     env,
                     cols: cfg.cols,
                     rows: cfg.rows,
-                    history_lines: cfg.scrollback_lines,
+                    history_lines: cfg.terminal.scrollback_lines,
                     wrap_iutf8: true,
                 };
                 let (guard, handle, mut stream) = HerdrGuard::start_live(opts).expect("start nvim");
@@ -266,7 +262,7 @@ impl GpuiPocView {
                     env: os::build_child_shell_env(Some("/bin/sh")),
                     cols: cfg.cols,
                     rows: cfg.rows,
-                    history_lines: cfg.scrollback_lines,
+                    history_lines: cfg.terminal.scrollback_lines,
                     wrap_iutf8: true,
                 };
                 let (guard, handle, stream) = HerdrGuard::start_live(opts).expect("start sh");
@@ -288,7 +284,7 @@ impl GpuiPocView {
                     env: os::build_child_shell_env(Some("/bin/sh")),
                     cols: cfg.cols,
                     rows: cfg.rows,
-                    history_lines: cfg.scrollback_lines,
+                    history_lines: cfg.terminal.scrollback_lines,
                     wrap_iutf8: true,
                 };
                 let (guard, handle, mut stream) = HerdrGuard::start_live(opts).expect("start sh");

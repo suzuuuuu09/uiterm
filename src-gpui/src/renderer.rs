@@ -13,11 +13,10 @@ use gpui::{
     UnderlineStyle, Window, WindowTextSystem, fill, hsla, point, px, rgb, rgba, size,
 };
 
-use crate::fonts::{DEFAULT_LINE_HEIGHT, FontPreset, build_terminal_font_styled};
+use crate::fonts::{FontPreset, FontSettings, build_configured_font};
 use crate::vt::{RenderFrameMeta, ScreenColorsSnapshot, StyledCell, VtTerminal, extract_row_cells};
 
 const MAX_CACHED_ROWS: usize = 128;
-const SELECTION_BG_HSLA: fn() -> Hsla = || hsla(217.0 / 360.0, 0.91, 0.60, 0.30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderCacheMode {
@@ -79,22 +78,26 @@ pub struct FrameRenderStats {
     pub cached_entries: usize,
 }
 
-#[derive(Debug, Clone)]
 pub struct RenderStyleConfig {
-    pub preset: FontPreset,
-    pub nerd_font_fallback: bool,
-    pub font_size: f32,
-    pub line_height: f32,
+    pub settings: FontSettings,
+    pub fonts: FontVariantSet,
 }
 
-impl Default for RenderStyleConfig {
-    fn default() -> Self {
-        Self {
-            preset: FontPreset::Default,
-            nerd_font_fallback: true,
-            font_size: 14.0,
-            line_height: DEFAULT_LINE_HEIGHT,
-        }
+impl RenderStyleConfig {
+    pub fn new(settings: FontSettings) -> Self {
+        let fonts = FontVariantSet::from_settings(&settings);
+        Self { settings, fonts }
+    }
+
+    pub fn set_preset(&mut self, preset: FontPreset) {
+        self.settings.preset = preset;
+        self.settings.family = None;
+        self.fonts = FontVariantSet::from_settings(&self.settings);
+    }
+
+    pub fn toggle_nerd_fallback(&mut self) {
+        self.settings.nerd_font_fallback = !self.settings.nerd_font_fallback;
+        self.fonts = FontVariantSet::from_settings(&self.settings);
     }
 }
 
@@ -105,14 +108,15 @@ pub struct CellMetrics {
 }
 
 pub fn measure_cell_metrics(ts: &WindowTextSystem, style: &RenderStyleConfig) -> CellMetrics {
-    let font = build_terminal_font_styled(style.preset, style.nerd_font_fallback, false, false);
-    let font_id = ts.resolve_font(&font);
-    let font_size = px(style.font_size);
+    let font_id = ts.resolve_font(&style.fonts.regular);
+    let font_size = px(style.settings.font_size);
     let cell_width = ts
         .advance(font_id, font_size, 'M')
         .map(|s| s.width)
         .unwrap_or(px(8.4));
-    let row_height = px((style.font_size * style.line_height).ceil().max(1.0));
+    let row_height = px((style.settings.font_size * style.settings.line_height)
+        .ceil()
+        .max(1.0));
     CellMetrics {
         cell_width,
         row_height,
@@ -127,22 +131,27 @@ pub struct FontVariantSet {
 }
 
 impl FontVariantSet {
-    pub fn from_style(style: &RenderStyleConfig) -> Self {
+    fn from_settings(settings: &FontSettings) -> Self {
+        let regular = build_configured_font(
+            settings.preset,
+            settings.nerd_font_fallback,
+            settings.family.as_deref(),
+        );
         Self {
-            regular: build_terminal_font_styled(
-                style.preset,
-                style.nerd_font_fallback,
-                false,
-                false,
-            ),
-            bold: build_terminal_font_styled(style.preset, style.nerd_font_fallback, true, false),
-            italic: build_terminal_font_styled(style.preset, style.nerd_font_fallback, false, true),
-            bold_italic: build_terminal_font_styled(
-                style.preset,
-                style.nerd_font_fallback,
-                true,
-                true,
-            ),
+            bold: Font {
+                weight: gpui::FontWeight::BOLD,
+                ..regular.clone()
+            },
+            italic: Font {
+                style: gpui::FontStyle::Italic,
+                ..regular.clone()
+            },
+            bold_italic: Font {
+                weight: gpui::FontWeight::BOLD,
+                style: gpui::FontStyle::Italic,
+                ..regular.clone()
+            },
+            regular,
         }
     }
 
@@ -282,8 +291,8 @@ impl RowShapeCache {
         ts: &WindowTextSystem,
     ) -> Result<PreparedTerminalFrame, String> {
         let t0 = Instant::now();
-        let fonts = FontVariantSet::from_style(style);
-        let font_size = px(style.font_size);
+        let fonts = &style.fonts;
+        let font_size = px(style.settings.font_size);
         let metrics = measure_cell_metrics(ts, style);
 
         let mut prepared_rows: Vec<Option<Arc<CachedShapedRow>>> = Vec::new();
@@ -304,10 +313,10 @@ impl RowShapeCache {
                 Screen::Alternate => 1,
             };
             let next_key = CacheConfigKey {
-                preset: style.preset,
-                nerd_font_fallback: style.nerd_font_fallback,
-                font_size_bits: style.font_size.to_bits(),
-                line_height_bits: style.line_height.to_bits(),
+                preset: style.settings.preset,
+                nerd_font_fallback: style.settings.nerd_font_fallback,
+                font_size_bits: style.settings.font_size.to_bits(),
+                line_height_bits: style.settings.line_height.to_bits(),
                 scale_factor_bits: scale_factor.to_bits(),
                 cols: meta.cols,
                 rows: meta.rows,
@@ -331,7 +340,7 @@ impl RowShapeCache {
                         &cells,
                         meta.cols,
                         &meta.colors,
-                        &fonts,
+                        fonts,
                         font_size,
                         metrics.cell_width,
                         ts,
@@ -400,7 +409,7 @@ impl RowShapeCache {
                             &cells,
                             meta.cols,
                             &meta.colors,
-                            &fonts,
+                            fonts,
                             font_size,
                             metrics.cell_width,
                             ts,
@@ -427,7 +436,7 @@ impl RowShapeCache {
                             &cells,
                             meta.cols,
                             &meta.colors,
-                            &fonts,
+                            fonts,
                             font_size,
                             metrics.cell_width,
                             ts,
@@ -496,7 +505,7 @@ impl RowShapeCache {
                             &cells,
                             meta.cols,
                             &meta.colors,
-                            &fonts,
+                            fonts,
                             font_size,
                             metrics.cell_width,
                             ts,
@@ -523,7 +532,7 @@ impl RowShapeCache {
                             &cells,
                             meta.cols,
                             &meta.colors,
-                            &fonts,
+                            fonts,
                             font_size,
                             metrics.cell_width,
                             ts,
@@ -944,6 +953,8 @@ pub fn paint_terminal_frame(
     // 1. Default terminal background
     window.paint_quad(fill(content_bounds, rgb(frame.meta.colors.bg_u32)));
 
+    let selection_color = rgba(frame.meta.selection_rgba);
+
     // 2. Per-row cell backgrounds + selection highlights + text runs
     for (row_idx, row_opt) in frame.rows.iter().enumerate() {
         let y = origin.y + rh * row_idx as f32;
@@ -966,10 +977,7 @@ pub fn paint_terminal_frame(
             let x = origin.x + cw * (*start_x as f32);
             let cols_sel = (end_x - start_x + 1) as f32;
             let w = cw * cols_sel;
-            window.paint_quad(fill(
-                Bounds::new(point(x, y), size(w, rh)),
-                SELECTION_BG_HSLA(),
-            ));
+            window.paint_quad(fill(Bounds::new(point(x, y), size(w, rh)), selection_color));
         }
 
         if let Some(row) = row_opt {
@@ -1154,11 +1162,19 @@ pub fn paint_terminal_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vt::DEFAULT_SCROLLBACK_LINES;
+    use crate::fonts::DEFAULT_LINE_HEIGHT;
 
     #[test]
     fn sgr_53_overlines_cover_cells_and_stop_on_reset_or_conceal() {
-        let mut vt = crate::vt::VtTerminal::new(20, 4, 0).unwrap();
+        let mut vt = crate::vt::VtTerminal::new(
+            20,
+            4,
+            crate::settings::VtSettings {
+                scrollback_lines: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         vt.feed("A\x1b[53;31mB界 \x1b[8mC\x1b[28;55mD\r\n\x1b[53;2mE".as_bytes());
         let screen = vt.snapshot().unwrap();
         let quads = collect_overlines(&screen.lines[0], &screen.colors);
@@ -1312,18 +1328,17 @@ mod tests {
         assert!(cache.viewport_rows[0].is_none());
 
         // Sanity check VtTerminal render_update & content_hash invalidation across edit+scroll
-        let mut vt = VtTerminal::new(40, 4, DEFAULT_SCROLLBACK_LINES).unwrap();
+        let mut vt = VtTerminal::new(40, 4, Default::default()).unwrap();
         vt.feed(b"ROW0\r\nROW1\r\nROW2\r\nROW3");
         let mut row3_id = None;
         let mut row3_hash = 0u64;
         let mut row2_hash = 0u64;
         let mut buf = String::new();
-        vt.render_update(|_, snap, ri, ci| {
+        vt.render_update(|meta, snap, ri, ci| {
             let mut it = ri.update(snap).unwrap();
             let mut y = 0;
             while let Some(r) = it.next() {
-                let cells =
-                    extract_row_cells(r, ci, &ScreenColorsSnapshot::from_snapshot(snap), &mut buf)?;
+                let cells = extract_row_cells(r, ci, &meta.colors, &mut buf)?;
                 let h = hash_styled_cells(&cells);
                 if y == 2 {
                     row2_hash = h;
