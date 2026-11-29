@@ -84,8 +84,13 @@ fn key_dispatch_preserves_copy_ime_and_pty_fallbacks(cx: &mut gpui::TestAppConte
             assert!(!view.vt.has_selection());
             view.vt.feed(b"\x1b[?2004h");
         });
+        window.draw(cx).clear();
+        view.update(cx, |view, _| {
+            view.session_error = Some("writer queue full".into())
+        });
         cx.write_to_clipboard(ClipboardItem::new_string("日本語".into()));
         assert!(!propagates(paste, window, cx));
+        assert!(view.read(cx).session_error.is_none());
         assert_eq!(
             rx.try_recv().unwrap(),
             [herdr::Frame::data(
@@ -243,10 +248,12 @@ fn macos_zoom_cache_and_quit_keep_their_default_keys(cx: &mut gpui::TestAppConte
 
         view.update(cx, |view, cx| {
             view.ime.unmark_text();
+            view.startup_task = Some(cx.spawn(async |_, _| std::future::pending().await));
             cx.notify();
         });
         assert!(!propagates("cmd-q", window, cx));
         assert!(view.read(cx).herdr_handle.is_none());
+        assert!(view.read(cx).startup_task.is_none());
     });
 }
 
@@ -279,6 +286,31 @@ fn toolbar_copy_feedback_keeps_the_pty_grid(cx: &mut gpui::TestAppContext) {
         assert_eq!((view.vt.cols(), view.vt.rows()), grid);
         assert!(rx.try_recv().is_err());
     });
+    for mods in [
+        gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+        gpui::Modifiers::none(),
+    ] {
+        cx.simulate_modifiers_change(mods);
+    }
+    cx.update(|_, cx| assert!(view.read(cx).action_error.is_some()));
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.vt.feed(b"\x1b[?1000h");
+            cx.notify();
+        });
+        window.draw(cx).clear();
+    });
+    let toast = cx
+        .debug_bounds("terminal-action-feedback")
+        .unwrap()
+        .center();
+    cx.simulate_click(toast, gpui::Modifiers::none());
+    assert!(rx.try_recv().is_err());
+
     cx.simulate_input("a");
     cx.update(|_, cx| assert!(view.read(cx).action_error.is_none()));
 }
@@ -323,6 +355,8 @@ fn reconnect_action_uses_updated_typography_before_next_draw(cx: &mut gpui::Test
             assert!(view.action_error.is_none());
             assert!(view.session_closed.is_none());
             assert_ne!(view.vt.cell_pixel_size(), Some(before));
+            assert_eq!(view.presented_ime_font.1, 23.0);
+            assert!(view.last_ime_anchor.is_none());
             assert!(view.vt.cols() < before_grid.0 && view.vt.rows() < before_grid.1);
             let cursor = view.vt.snapshot().unwrap().cursor;
             assert_eq!(cursor.visual_style, CursorVisualStyle::Bar);
@@ -349,4 +383,30 @@ fn toolbar_keeps_requested_rows_in_a_narrow_window(cx: &mut gpui::TestAppContext
         window.draw(cx).clear();
         assert_eq!(view.read(cx).vt.rows(), 10);
     });
+}
+
+#[gpui::test]
+fn closed_resize_writer_notifies_once(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = terminal_window(cx);
+    let (handle, receiver) = HerdrHandle::test_writer();
+    drop(receiver);
+    let notifications = std::rc::Rc::new(std::cell::Cell::new(0));
+
+    let observer = cx.update(|window, cx| {
+        window.draw(cx).clear();
+        view.update(cx, |view, _| {
+            view.herdr_handle = Some(handle);
+            view.style.settings.font_size += 4.0;
+        });
+        let notifications = notifications.clone();
+        cx.observe(&view, move |_, _| {
+            notifications.set(notifications.get() + 1)
+        })
+    });
+
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert_eq!(notifications.get(), 1);
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert_eq!(notifications.get(), 1);
+    drop(observer);
 }

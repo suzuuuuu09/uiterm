@@ -88,11 +88,15 @@ impl ActionState {
         if shortcut && !self.focused {
             return Err(Unfocused);
         }
-        if self.starting {
-            return Err(Starting);
-        }
         if self.composing {
             return Err(Composing);
+        }
+        #[cfg(target_os = "macos")]
+        if action == Quit {
+            return Ok(());
+        }
+        if self.starting {
+            return Err(Starting);
         }
         match action {
             Copy | ClearSelection if !self.has_selection => Err(NoSelection),
@@ -108,6 +112,8 @@ impl ActionState {
             TerminalAction::SelectAll,
             TerminalAction::Copy,
             TerminalAction::Paste,
+            #[cfg(target_os = "macos")]
+            TerminalAction::Quit,
         ] {
             if self.check(action, true).is_ok() {
                 context.add(action.key_context());
@@ -122,6 +128,8 @@ impl TerminalAction {
         match self {
             Self::Copy => "UitermCopy",
             Self::Paste => "UitermPaste",
+            #[cfg(target_os = "macos")]
+            Self::Quit => "UitermQuit",
             _ => "UitermReady",
         }
     }

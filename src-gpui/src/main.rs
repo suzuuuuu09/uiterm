@@ -576,6 +576,12 @@ impl LiveTerminalView {
         self.last_row_h = row_h;
         self.cache.clear();
         self.presented_frame = None;
+        self.presented_ime_font = (
+            self.style.fonts.regular.clone(),
+            self.style.settings.font_size,
+        );
+        self.last_ime_anchor = None;
+        self.last_ime_overlay = None;
         self.last_requested_grid = None;
         self.start_output_pump(handle, stream, cx);
         self.session_closed = None;
@@ -788,9 +794,13 @@ impl LiveTerminalView {
                     .filter(|text| !text.is_empty())
                     .ok_or((ActionMessage::EmptyClipboard, None))?;
                 let bytes = self.vt.encode_paste(&text);
+                if bytes.is_empty() {
+                    return Err((ActionMessage::EmptyClipboard, None));
+                }
                 self.try_send_user_bytes(bytes)
-                    .ok_or((ActionMessage::EmptyClipboard, None))?
+                    .ok_or((ActionMessage::NoConnection, None))?
                     .map_err(|error| (ActionMessage::PasteFailed, Some(error)))?;
+                self.session_error = None;
                 self.vt.clear_selection();
             }
             SelectAll => self.vt.select_all(),
@@ -1556,7 +1566,7 @@ impl Element for LiveTerminalElement {
         let cell_w = f32::from(metrics.cell_width);
         let row_h = f32::from(metrics.row_height);
 
-        let prepared = self.view.update(cx, |view, _| {
+        let prepared = self.view.update(cx, |view, cx| {
             view.last_content_bounds = Some(content_bounds);
             // Keep the previous frame and IME metrics while a synchronized update
             // is held or until the resize can be queued with its automatic replies.
@@ -1573,7 +1583,11 @@ impl Element for LiveTerminalElement {
                         false
                     }
                     Err(error) => {
-                        view.session_error = Some(error);
+                        // Show a new resize error without retrying a closed writer every frame.
+                        if view.session_error.as_ref() != Some(&error) {
+                            view.session_error = Some(error);
+                            cx.defer_in(window, |_, _, cx| cx.notify());
+                        }
                         false
                     }
                 }
@@ -1804,8 +1818,10 @@ impl Render for LiveTerminalView {
                 message.push_str(detail);
             }
             // Feedback must not resize the PTY.
-
             div()
+                .id("terminal-action-feedback")
+                .debug_selector(|| "terminal-action-feedback".into())
+                .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                 .absolute()
                 .bottom_0()
                 .left_0()
