@@ -1,6 +1,10 @@
+#[cfg(test)]
+mod action_tests;
+mod actions;
 mod diagnostics;
 mod fonts;
 
+use actions::{ActionMessage, ActionState, TerminalAction};
 use diagnostics::GpuiPocView;
 mod herdr;
 mod ime;
@@ -39,7 +43,7 @@ use herdr::{
     SessionOutput,
 };
 use ime::{ImeBuffer, TerminalImeState};
-use input::{KeyDispatchDecision, TerminalAppAction, classify_keydown};
+use input::{KeyDispatchDecision, classify_keydown};
 use renderer::{
     CellMetrics, ImeOverlayState, PreparedTerminalFrame, RenderCacheMode, RenderStyleConfig,
     RowShapeCache, measure_cell_metrics, paint_terminal_frame,
@@ -72,6 +76,7 @@ const ACCENT_YELLOW: u32 = 0xeab308;
 const ACCENT_CYAN: u32 = 0x06b6d4;
 const FAINT_BG: u32 = 0x406090;
 
+const LIVE_TOOLBAR_HEIGHT: f32 = 30.0;
 const TERM_PAD_X: f32 = 8.0;
 const TERM_PAD_Y: f32 = 6.0;
 const SYNC_HOLD_TIMEOUT: Duration = Duration::from_millis(100);
@@ -337,6 +342,8 @@ struct LiveTerminalView {
     session_closed: Option<CloseInfo>,
     locale: locale::Locale,
     session_error: Option<String>,
+    action_error: Option<(TerminalAction, ActionMessage, Option<String>)>,
+    action_error_timer: Option<gpui::Task<()>>,
     window_active: bool,
     cursor_blink_on: bool,
     cursor_blink_armed: bool,
@@ -347,6 +354,7 @@ struct LiveTerminalView {
     mouse_presses: Vec<(MouseButton, bool)>,
     last_cell_w: f32,
     last_row_h: f32,
+    presented_ime_font: (Font, f32),
     last_ime_anchor: Option<Bounds<Pixels>>,
     last_ime_overlay: Option<(Bounds<Pixels>, ShapedLine)>,
     scroll_px_accum: f32,
@@ -362,44 +370,8 @@ impl LiveTerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let focus_handle = cx.focus_handle();
-        window.focus(&focus_handle);
-
-        let vt =
-            VtTerminal::new(config.cols, config.rows, config.terminal).expect("create VtTerminal");
-        let cache = RowShapeCache::new(config.render_mode);
-
-        let mut view = Self {
-            config: config.clone(),
-            focus_handle,
-            style,
-            vt,
-            cache,
-            presented_frame: None,
-            ime: TerminalImeState::new(),
-            herdr_guard: None,
-            herdr_handle: None,
-            session_closed: None,
-            locale: locale::Locale::system(),
-            session_error: None,
-            window_active: window.is_window_active(),
-            cursor_blink_on: true,
-            cursor_blink_armed: false,
-            sync_timer_armed: false,
-            pending_title: Some("uiterm".to_string()),
-            last_content_bounds: None,
-            last_requested_grid: None,
-            mouse_presses: Vec::new(),
-            last_cell_w: f32::from(metrics.cell_width),
-            last_row_h: f32::from(metrics.row_height),
-            last_ime_anchor: None,
-            last_ime_overlay: None,
-            scroll_px_accum: 0.0,
-            startup_task: None,
-            _output_task: None,
-        };
-
-        view.start_session(cx);
+        let mut view = Self::new_idle(config, style, metrics, window, cx);
+        view.start_session(false, cx);
 
         cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
@@ -438,7 +410,55 @@ impl LiveTerminalView {
         view
     }
 
-    fn start_session(&mut self, cx: &mut Context<Self>) {
+    fn new_idle(
+        config: CliConfig,
+        style: RenderStyleConfig,
+        metrics: CellMetrics,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle);
+
+        let vt =
+            VtTerminal::new(config.cols, config.rows, config.terminal).expect("create VtTerminal");
+        let cache = RowShapeCache::new(config.render_mode);
+
+        Self {
+            presented_ime_font: (style.fonts.regular.clone(), style.settings.font_size),
+            config,
+            focus_handle,
+            style,
+            vt,
+            cache,
+            presented_frame: None,
+            ime: TerminalImeState::new(),
+            herdr_guard: None,
+            herdr_handle: None,
+            session_closed: None,
+            locale: locale::Locale::system(),
+            session_error: None,
+            action_error: None,
+            action_error_timer: None,
+            window_active: window.is_window_active(),
+            cursor_blink_on: true,
+            cursor_blink_armed: false,
+            sync_timer_armed: false,
+            pending_title: Some("uiterm".to_string()),
+            last_content_bounds: None,
+            last_requested_grid: None,
+            mouse_presses: Vec::new(),
+            last_cell_w: f32::from(metrics.cell_width),
+            last_row_h: f32::from(metrics.row_height),
+            last_ime_anchor: None,
+            last_ime_overlay: None,
+            scroll_px_accum: 0.0,
+            startup_task: None,
+            _output_task: None,
+        }
+    }
+
+    fn start_session(&mut self, restarted: bool, cx: &mut Context<Self>) {
         self.mouse_presses.clear();
         self.shutdown();
         self.session_closed = None;
@@ -488,6 +508,14 @@ impl LiveTerminalView {
                             ));
                         }
                         view.session_error = Some(message);
+                        if restarted {
+                            view.show_action_error(
+                                TerminalAction::Restart,
+                                ActionMessage::RestartFailed,
+                                None,
+                                cx,
+                            );
+                        }
                     }
                 }
                 cx.notify();
@@ -501,10 +529,13 @@ impl LiveTerminalView {
         mut stream: HerdrOutputStream,
         cx: &mut Context<Self>,
     ) {
-        let geometry_error = self
-            .vt
-            .initialize_cell_size(self.last_cell_w, self.last_row_h)
-            .err();
+        let geometry_error = if self.vt.cell_pixel_size().is_none() {
+            self.vt
+                .initialize_cell_size(self.last_cell_w, self.last_row_h)
+                .err()
+        } else {
+            None
+        };
         let focus_error = handle.try_send_focus(self.window_active).err();
         self.session_error = geometry_error.or(focus_error);
         self.herdr_handle = Some(handle);
@@ -513,34 +544,42 @@ impl LiveTerminalView {
         }));
     }
 
-    fn reattach(&mut self, cx: &mut Context<Self>) {
-        let Some(guard) = &mut self.herdr_guard else {
-            return;
-        };
+    fn reattach(&mut self, window: &Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let metrics = measure_cell_metrics(window.text_system(), &self.style);
+        let cell_w = f32::from(metrics.cell_width);
+        let row_h = f32::from(metrics.row_height);
+        let (cols, rows) = self
+            .last_content_bounds
+            .map_or((self.vt.cols(), self.vt.rows()), |bounds| {
+                terminal_grid(bounds, cell_w, row_h)
+            });
+        let mut vt = VtTerminal::new(cols, rows, self.config.terminal)?;
+        vt.initialize_cell_size(cell_w, row_h)?;
+
+        let guard = self
+            .herdr_guard
+            .as_mut()
+            .expect("checked reconnect availability");
         self._output_task = None;
         self.herdr_handle = None;
-        let (cols, rows) = self
-            .last_requested_grid
-            .unwrap_or((self.vt.cols(), self.vt.rows()));
         let opts = HerdrStartOptions {
             cols,
             rows,
             history_lines: self.config.terminal.scrollback_lines,
             ..HerdrStartOptions::default()
         };
-        match guard.reattach(opts) {
-            Ok((handle, stream)) => {
-                self.mouse_presses.clear();
-                self.vt = VtTerminal::new(cols, rows, self.config.terminal)
-                    .expect("reset VT before replay");
-                self.cache.clear();
-                self.presented_frame = None;
-                self.last_requested_grid = None;
-                self.session_closed = None;
-                self.start_output_pump(handle, stream, cx);
-            }
-            Err(error) => self.session_error = Some(error),
-        }
+        let (handle, stream) = guard.reattach(opts)?;
+
+        self.mouse_presses.clear();
+        self.vt = vt;
+        self.last_cell_w = cell_w;
+        self.last_row_h = row_h;
+        self.cache.clear();
+        self.presented_frame = None;
+        self.last_requested_grid = None;
+        self.start_output_pump(handle, stream, cx);
+        self.session_closed = None;
+        Ok(())
     }
 
     async fn pump_pty_output(
@@ -686,111 +725,210 @@ impl LiveTerminalView {
     }
 
     fn send_user_bytes(&mut self, bytes: Vec<u8>) {
-        if bytes.is_empty() {
-            return;
-        }
-        self.cursor_blink_on = true;
-        if let Some(handle) = &self.herdr_handle {
-            self.session_error = handle.try_send_user(bytes).err();
+        if let Some(result) = self.try_send_user_bytes(bytes) {
+            self.session_error = result.err();
         }
     }
 
-    fn perform_app_action(
+    fn try_send_user_bytes(&mut self, bytes: Vec<u8>) -> Option<Result<(), String>> {
+        if bytes.is_empty() {
+            return None;
+        }
+        self.cursor_blink_on = true;
+        self.herdr_handle
+            .as_ref()
+            .map(|handle| handle.try_send_user(bytes))
+    }
+
+    fn update_font(&mut self, update: impl FnOnce(&mut RenderStyleConfig)) {
+        update(&mut self.style);
+        self.cache.clear();
+        self.last_ime_overlay = None;
+    }
+
+    fn action_state(&self, window: &Window) -> ActionState {
+        ActionState {
+            focused: self.focus_handle.is_focused(window) && window.is_window_active(),
+            composing: self.ime.is_composing(),
+            starting: self.startup_task.is_some(),
+            has_selection: self.vt.has_selection(),
+            connected: self.herdr_handle.is_some(),
+            reconnectable: self.herdr_guard.is_some()
+                && self
+                    .session_closed
+                    .as_ref()
+                    .is_some_and(|info| info.reason == "disconnected"),
+        }
+    }
+
+    fn apply_action(
         &mut self,
-        action: TerminalAppAction,
+        action: TerminalAction,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), (ActionMessage, Option<String>)> {
+        use TerminalAction::*;
+
         match action {
-            TerminalAppAction::CopySelection => {
-                if let Some(text) = self.vt.selected_text() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                }
+            Restart => self.start_session(true, cx),
+            Reconnect => self
+                .reattach(window, cx)
+                .map_err(|error| (ActionMessage::ReconnectFailed, Some(error)))?,
+            Copy => {
+                let text = self
+                    .vt
+                    .selected_text()
+                    .ok_or((ActionMessage::NoSelection, None))?;
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
-            TerminalAppAction::Paste => {
-                if let Some(item) = cx.read_from_clipboard()
-                    && let Some(text) = item.text()
-                {
-                    self.vt.clear_selection();
-                    let bytes = self.vt.encode_paste(&text);
-                    self.send_user_bytes(bytes);
-                    cx.notify();
-                }
+            Paste => {
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .filter(|text| !text.is_empty())
+                    .ok_or((ActionMessage::EmptyClipboard, None))?;
+                let bytes = self.vt.encode_paste(&text);
+                self.try_send_user_bytes(bytes)
+                    .ok_or((ActionMessage::EmptyClipboard, None))?
+                    .map_err(|error| (ActionMessage::PasteFailed, Some(error)))?;
+                self.vt.clear_selection();
             }
-            TerminalAppAction::SelectAll => {
-                self.vt.select_all();
-                cx.notify();
+            SelectAll => self.vt.select_all(),
+            ClearSelection => self.vt.clear_selection(),
+            ZoomIn => self.update_font(|style| {
+                style.settings.font_size = clamp_font_size(style.settings.font_size + 1.0);
+            }),
+            ZoomOut => self.update_font(|style| {
+                style.settings.font_size = clamp_font_size(style.settings.font_size - 1.0);
+            }),
+            ZoomReset => {
+                let size = self.config.font.font_size;
+                self.update_font(|style| style.settings.font_size = size);
             }
-            TerminalAppAction::ZoomIn => {
-                self.style.settings.font_size =
-                    clamp_font_size(self.style.settings.font_size + 1.0);
-                self.cache.clear();
-                cx.notify();
+            CycleFont => self.update_font(|style| style.set_preset(style.settings.preset.next())),
+            SetFontPreset(preset) => self.update_font(|style| style.set_preset(preset)),
+            ToggleNerdFallback => self.update_font(RenderStyleConfig::toggle_nerd_fallback),
+            SetCursor { style, blink } => {
+                self.config.terminal.cursor_style = style;
+                self.config.terminal.cursor_blink = blink;
+                self.vt.set_cursor_preferences(self.config.terminal);
+                self.cursor_blink_on = true;
             }
-            TerminalAppAction::ZoomOut => {
-                self.style.settings.font_size =
-                    clamp_font_size(self.style.settings.font_size - 1.0);
-                self.cache.clear();
-                cx.notify();
-            }
-            TerminalAppAction::ZoomReset => {
-                self.style.settings.font_size = self.config.font.font_size;
-                self.cache.clear();
-                cx.notify();
-            }
-            TerminalAppAction::CycleFont => {
-                self.style.set_preset(self.style.settings.preset.next());
-                self.cache.clear();
-                cx.notify();
-            }
-            TerminalAppAction::ToggleNerdFallback => {
-                self.style.toggle_nerd_fallback();
-                self.cache.clear();
-                cx.notify();
-            }
-            TerminalAppAction::RestartSession => {
-                self.start_session(cx);
-                window.focus(&self.focus_handle);
-                cx.notify();
-            }
+            SetLocale(locale) => self.locale = locale,
             #[cfg(target_os = "macos")]
-            TerminalAppAction::ToggleRenderCache => {
+            ToggleRenderCache => {
                 self.cache.mode = match self.cache.mode {
                     RenderCacheMode::DirtyRowCache => RenderCacheMode::Uncached,
                     RenderCacheMode::Uncached => RenderCacheMode::DirtyRowCache,
                 };
                 self.cache.clear();
-                cx.notify();
             }
             #[cfg(target_os = "macos")]
-            TerminalAppAction::Quit => {
+            Quit => {
                 self.shutdown();
                 cx.quit();
             }
         }
+        window.focus(&self.focus_handle);
+        Ok(())
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn invoke_action(
+        &mut self,
+        action: TerminalAction,
+        shortcut: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let result = match self.action_state(window).check(action, shortcut) {
+            Ok(()) => self.apply_action(action, window, cx),
+            // GPUI stops a matched Action by default. A stale frame's binding
+            // must let the original keystroke reach the IME/PTY fallback.
+            Err(_) if shortcut => {
+                cx.propagate();
+                return;
+            }
+            Err(reason) => Err((reason, None)),
+        };
+        if let Err((reason, detail)) = result {
+            self.show_action_error(action, reason, detail, cx);
+        } else {
+            self.clear_action_error();
+        }
+        cx.notify();
+    }
+
+    fn show_action_error(
+        &mut self,
+        action: TerminalAction,
+        reason: ActionMessage,
+        detail: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.action_error = Some((action, reason, detail));
+        self.action_error_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(4)).await;
+            let _ = this.update(cx, |view, cx| {
+                view.action_error = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn clear_action_error(&mut self) {
+        self.action_error = None;
+        self.action_error_timer = None;
+    }
+
+    fn action_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: Option<&'static str>,
+        action: TerminalAction,
+        color: u32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let label = label.unwrap_or_else(|| action.title(self.locale));
+        div()
+            .id(id)
+            .debug_selector(|| label.to_owned())
+            .flex_none()
+            .px_2()
+            .py_0p5()
+            .rounded_sm()
+            .cursor_pointer()
+            .bg(rgb(color))
+            .when(
+                self.action_state(window).check(action, false).is_err(),
+                |button| button.opacity(0.55),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.invoke_action(action, false, window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(label)
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.action_error.is_some() {
+            self.clear_action_error();
+            cx.notify();
+        }
         if self.startup_task.is_some() {
             cx.stop_propagation();
             return;
         }
         let is_composing = self.ime.is_composing();
         let has_selection = self.vt.has_selection();
-        match classify_keydown(
-            &event.keystroke,
-            is_composing,
-            has_selection,
-            self.vt.mac_option_as_meta(),
-        ) {
+        match classify_keydown(&event.keystroke, is_composing, self.vt.mac_option_as_meta()) {
             KeyDispatchDecision::PassToIme => {
                 // Propagate to NSTextInputContext -> EntityInputHandler
             }
             KeyDispatchDecision::ConsumeNoPty => {
-                cx.stop_propagation();
-            }
-            KeyDispatchDecision::AppAction(action) => {
-                self.perform_app_action(action, window, cx);
                 cx.stop_propagation();
             }
             KeyDispatchDecision::SendToTerminal {
@@ -1052,34 +1190,26 @@ impl LiveTerminalView {
         cx.notify();
     }
 
-    fn current_ime_font(&self) -> Font {
-        self.style.fonts.regular.clone()
-    }
-
     fn sync_resize_if_needed(
         &mut self,
         content_bounds: Bounds<Pixels>,
         cell_w: f32,
         row_h: f32,
-    ) -> bool {
+    ) -> Result<bool, String> {
         if self.startup_task.is_some() {
-            return false;
+            return Ok(true);
         }
-        let usable_w = f32::from(content_bounds.size.width).max(cell_w);
-        let usable_h = f32::from(content_bounds.size.height).max(row_h);
-        let new_cols = ((usable_w / cell_w).floor() as u16).clamp(1, MAX_GRID_DIMENSION);
-        let new_rows = ((usable_h / row_h).floor() as u16).clamp(1, MAX_GRID_DIMENSION);
         let cell_w_u32 = (cell_w.round() as u32).max(1);
         let cell_h_u32 = (row_h.round() as u32).max(1);
 
-        let grid = (new_cols, new_rows);
+        let grid = terminal_grid(content_bounds, cell_w, row_h);
         let current = (self.vt.cols(), self.vt.rows());
         // Only a new local layout request may override the core's grid. Pixel
         // metrics still need to reach VT even if the core's grid stays unchanged.
         let pty_grid = (self.last_requested_grid != Some(grid) && grid != current).then_some(grid);
         if pty_grid.is_none() && self.vt.cell_pixel_size() == Some((cell_w_u32, cell_h_u32)) {
             self.last_requested_grid = Some(grid);
-            return false;
+            return Ok(true);
         }
 
         let (cols, rows) = pty_grid.unwrap_or(current);
@@ -1088,17 +1218,14 @@ impl LiveTerminalView {
             Some(handle) => handle.try_update_size_with_reports(pty_grid, resize),
             None => resize().map(|_| true),
         };
-        match result {
-            Ok(true) => {
-                self.last_requested_grid = Some(grid);
-                if pty_grid.is_some() {
-                    self.cache.clear();
-                }
+        if result? {
+            self.last_requested_grid = Some(grid);
+            if pty_grid.is_some() {
+                self.cache.clear();
             }
-            Ok(false) => return true,
-            Err(error) => self.session_error = Some(error),
+            return Ok(true);
         }
-        false
+        Ok(false)
     }
 }
 
@@ -1226,10 +1353,10 @@ impl EntityInputHandler for LiveTerminalView {
             } else {
                 fresh_line = window.text_system().shape_line(
                     SharedString::from(preedit.to_owned()),
-                    px(self.style.settings.font_size),
+                    px(self.presented_ime_font.1),
                     &[TextRun {
                         len: preedit.len(),
-                        font: self.current_ime_font(),
+                        font: self.presented_ime_font.0.clone(),
                         color: rgb(FG_PRIMARY).into(),
                         background_color: None,
                         underline: None,
@@ -1431,13 +1558,27 @@ impl Element for LiveTerminalElement {
 
         let prepared = self.view.update(cx, |view, _| {
             view.last_content_bounds = Some(content_bounds);
-            if view.sync_resize_if_needed(content_bounds, cell_w, row_h) {
-                let view = self.view.downgrade();
-                window.on_next_frame(move |_, cx| {
-                    let _ = view.update(cx, |_, cx| cx.notify());
-                });
-            }
-            if !view.vt.is_sync_held()
+            // Keep the previous frame and IME metrics while a synchronized update
+            // is held or until the resize can be queued with its automatic replies.
+            let geometry_ready = if view.vt.is_sync_held() {
+                false
+            } else {
+                match view.sync_resize_if_needed(content_bounds, cell_w, row_h) {
+                    Ok(true) => true,
+                    Ok(false) => {
+                        let view = self.view.downgrade();
+                        window.on_next_frame(move |_, cx| {
+                            let _ = view.update(cx, |_, cx| cx.notify());
+                        });
+                        false
+                    }
+                    Err(error) => {
+                        view.session_error = Some(error);
+                        false
+                    }
+                }
+            };
+            if geometry_ready
                 && let Ok(frame) = view.cache.prepare_frame(
                     &mut view.vt,
                     &view.style,
@@ -1447,6 +1588,10 @@ impl Element for LiveTerminalElement {
             {
                 view.last_cell_w = f32::from(frame.metrics.cell_width);
                 view.last_row_h = f32::from(frame.metrics.row_height);
+                view.presented_ime_font = (
+                    view.style.fonts.regular.clone(),
+                    view.style.settings.font_size,
+                );
                 view.presented_frame = Some(std::rc::Rc::new(frame));
             }
             view.presented_frame.clone()
@@ -1489,8 +1634,8 @@ impl Element for LiveTerminalElement {
                 v.ime.preedit_text().to_string(),
                 v.ime.marked_range.clone(),
                 v.ime.selected_range.clone(),
-                v.current_ime_font(),
-                v.style.settings.font_size,
+                v.presented_ime_font.0.clone(),
+                v.presented_ime_font.1,
             )
         };
 
@@ -1555,6 +1700,10 @@ impl Render for LiveTerminalView {
         let mut root = div()
             .id("live-terminal-root")
             .track_focus(&self.focus_handle)
+            .key_context(self.action_state(window).key_context())
+            .on_action(cx.listener(|this, action: &TerminalAction, window, cx| {
+                this.invoke_action(*action, true, window, cx);
+            }))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .capture_any_mouse_up(cx.listener(Self::on_mouse_up))
@@ -1567,8 +1716,11 @@ impl Render for LiveTerminalView {
         if !self.config.minimal {
             root = root.child(
                 div()
+                    .id("live-terminal-toolbar")
                     .flex()
-                    .flex_row()
+                    .flex_none()
+                    .h(px(LIVE_TOOLBAR_HEIGHT))
+                    .overflow_x_scroll()
                     .items_center()
                     .gap_2()
                     .px_3()
@@ -1580,88 +1732,119 @@ impl Render for LiveTerminalView {
                     .children(FontPreset::ALL.into_iter().map(|preset| {
                         let selected = self.style.settings.family.is_none()
                             && self.style.settings.preset == preset;
-                        div()
-                            .id(SharedString::from(format!(
-                                "live-preset-{}",
-                                preset.label()
-                            )))
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .bg(rgb(if selected { ACCENT_BLUE } else { BORDER_SUBTLE }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
-                                    this.style.set_preset(preset);
-                                    this.cache.clear();
-                                    window.focus(&this.focus_handle);
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }),
-                            )
-                            .child(preset.label())
+                        self.action_button(
+                            SharedString::from(format!("live-preset-{}", preset.label())),
+                            Some(preset.label()),
+                            TerminalAction::SetFontPreset(preset),
+                            if selected { ACCENT_BLUE } else { BORDER_SUBTLE },
+                            window,
+                            cx,
+                        )
                     }))
-                    .children(zoom_controls(cx))
-                    .child(
-                        div()
-                            .id("live-toggle-nf")
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .bg(rgb(if self.style.settings.nerd_font_fallback {
-                                ACCENT_GREEN
-                            } else {
-                                BORDER_SUBTLE
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.style.toggle_nerd_fallback();
-                                    this.cache.clear();
-                                    window.focus(&this.focus_handle);
-                                    cx.stop_propagation();
-                                    cx.notify();
+                    .children(
+                        [
+                            ("zoom-out", TerminalAction::ZoomOut),
+                            ("zoom-reset", TerminalAction::ZoomReset),
+                            ("zoom-in", TerminalAction::ZoomIn),
+                            ("copy", TerminalAction::Copy),
+                            ("paste", TerminalAction::Paste),
+                            ("select-all", TerminalAction::SelectAll),
+                            ("clear-selection", TerminalAction::ClearSelection),
+                            ("restart", TerminalAction::Restart),
+                            (
+                                "cursor",
+                                TerminalAction::SetCursor {
+                                    style: self.config.terminal.cursor_style,
+                                    blink: match self.config.terminal.cursor_blink {
+                                        None => Some(true),
+                                        Some(true) => Some(false),
+                                        Some(false) => None,
+                                    },
+                                },
+                            ),
+                            (
+                                "locale",
+                                TerminalAction::SetLocale(match self.locale {
+                                    locale::Locale::English => locale::Locale::Japanese,
+                                    locale::Locale::Japanese => locale::Locale::English,
                                 }),
-                            )
-                            .child(if self.style.settings.nerd_font_fallback {
-                                self.locale.label("Nerd Font: on", "Nerd Font: 有効")
-                            } else {
-                                self.locale.label("Nerd Font: off", "Nerd Font: 無効")
-                            }),
-                    ),
+                            ),
+                        ]
+                        .map(|(id, action)| {
+                            self.action_button(id, None, action, BORDER_SUBTLE, window, cx)
+                        }),
+                    )
+                    .child(self.action_button(
+                        "live-toggle-nf",
+                        Some(if self.style.settings.nerd_font_fallback {
+                            ActionMessage::NerdFontOn.text(self.locale)
+                        } else {
+                            ActionMessage::NerdFontOff.text(self.locale)
+                        }),
+                        TerminalAction::ToggleNerdFallback,
+                        if self.style.settings.nerd_font_fallback {
+                            ACCENT_GREEN
+                        } else {
+                            BORDER_SUBTLE
+                        },
+                        window,
+                        cx,
+                    )),
             );
         }
+
+        let action_feedback = self.action_error.as_ref().map(|(action, reason, detail)| {
+            let mut message = format!(
+                "{} — {}",
+                action.title(self.locale),
+                reason.text(self.locale)
+            );
+            if let Some(detail) = detail {
+                message.push_str(" — ");
+                message.push_str(detail);
+            }
+            // Feedback must not resize the PTY.
+
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .max_w_full()
+                .bg(rgb(BG_SURFACE))
+                .px_3()
+                .py_1()
+                .text_size(px(12.0))
+                .child(message)
+        });
 
         root = root.child(
             div()
                 .flex_1()
                 .w_full()
                 .min_h_0()
+                .relative()
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                 .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
                 .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
                 .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
                 .child(LiveTerminalElement {
                     view: cx.entity().clone(),
-                }),
+                })
+                .children(action_feedback),
         );
 
         let restart_button = || {
-            session_button("live-restart-btn", self.locale.label("Restart", "再起動"))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, window, cx| {
-                        this.start_session(cx);
-                        window.focus(&this.focus_handle);
-                        cx.stop_propagation();
-                        cx.notify();
-                    }),
-                )
+            self.action_button(
+                "live-restart-btn",
+                None,
+                TerminalAction::Restart,
+                ACCENT_BLUE,
+                window,
+                cx,
+            )
         };
         if let Some(info) = &self.session_closed {
-            let can_reconnect = info.reason == "disconnected" && self.herdr_guard.is_some();
+            let can_reconnect = self.action_state(window).reconnectable;
             let summary = info.summary(self.locale == locale::Locale::Japanese);
             let closed_label = self.locale.label("Session closed", "セッション終了");
             root = root.child(
@@ -1678,25 +1861,16 @@ impl Render for LiveTerminalView {
                     .text_size(px(12.0))
                     .child(format!("{closed_label}: {summary}"))
                     .when(can_reconnect, |row| {
-                        row.child(
-                            session_button(
-                                "live-reconnect-btn",
-                                self.locale.label("Reconnect", "再接続"),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.reattach(cx);
-                                    window.focus(&this.focus_handle);
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }),
-                            ),
-                        )
+                        row.child(self.action_button(
+                            "live-reconnect-btn",
+                            None,
+                            TerminalAction::Reconnect,
+                            ACCENT_BLUE,
+                            window,
+                            cx,
+                        ))
                     })
-                    .when(!can_reconnect || self.session_error.is_some(), |row| {
-                        row.child(restart_button())
-                    }),
+                    .child(restart_button()),
             );
         }
         if self.startup_task.is_some() {
@@ -1739,46 +1913,21 @@ impl Render for LiveTerminalView {
 // Stage 1/2 Probe UI + Stage 2/3 Window Benchmarks (shared RenderStyle/Cache)
 // ---------------------------------------------------------------------------
 
-fn zoom_controls(
-    cx: &Context<LiveTerminalView>,
-) -> impl IntoIterator<Item = gpui::Stateful<gpui::Div>> {
-    #[cfg(target_os = "linux")]
-    return [
-        ("zoom-out", "A−", TerminalAppAction::ZoomOut),
-        ("zoom-reset", "A", TerminalAppAction::ZoomReset),
-        ("zoom-in", "A+", TerminalAppAction::ZoomIn),
-    ]
-    .into_iter()
-    .map(move |(id, label, action)| {
-        session_button(id, label).on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, window, cx| {
-                this.perform_app_action(action, window, cx);
-                window.focus(&this.focus_handle);
-                cx.stop_propagation();
-            }),
-        )
-    });
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = cx;
-        std::iter::empty()
-    }
-}
-
-fn session_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .px_2()
-        .py_0p5()
-        .rounded_sm()
-        .cursor_pointer()
-        .bg(rgb(ACCENT_BLUE))
-        .child(label)
+fn terminal_grid(bounds: Bounds<Pixels>, cell_w: f32, row_h: f32) -> (u16, u16) {
+    let cols = (f32::from(bounds.size.width) / cell_w).floor() as u16;
+    let rows = (f32::from(bounds.size.height) / row_h).floor() as u16;
+    (
+        cols.clamp(1, MAX_GRID_DIMENSION),
+        rows.clamp(1, MAX_GRID_DIMENSION),
+    )
 }
 
 fn live_window_size(config: &CliConfig, metrics: &CellMetrics) -> gpui::Size<Pixels> {
-    let toolbar_h = if config.minimal { 0.0 } else { 30.0 };
+    let toolbar_h = if config.minimal {
+        0.0
+    } else {
+        LIVE_TOOLBAR_HEIGHT
+    };
     let width = f32::from(metrics.cell_width) * f32::from(config.cols) + TERM_PAD_X * 2.0;
     let height =
         f32::from(metrics.row_height) * f32::from(config.rows) + TERM_PAD_Y * 2.0 + toolbar_h;
@@ -1868,7 +2017,9 @@ fn main() {
             .detach();
         }
 
-        if cfg.mode == RunMode::ProbeUi {
+        if cfg.mode == RunMode::LiveTerminal {
+            cx.bind_keys(actions::default_bindings());
+        } else if cfg.mode == RunMode::ProbeUi {
             cx.bind_keys([
                 KeyBinding::new("backspace", ImeBackspace, Some("GpuiPoc")),
                 KeyBinding::new("enter", ImeEnter, Some("GpuiPoc")),

@@ -728,6 +728,11 @@ impl VtTerminal {
         if s.is_empty() { None } else { Some(s) }
     }
 
+    pub fn set_cursor_preferences(&mut self, settings: VtSettings) {
+        self.settings.cursor_style = settings.cursor_style;
+        self.settings.cursor_blink = settings.cursor_blink;
+    }
+
     /// Updates `RenderState`, passes snapshot + iterators to the caller, and marks the snapshot clean.
     pub fn render_update<F>(&mut self, f: F) -> Result<(), String>
     where

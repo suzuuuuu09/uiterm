@@ -25,4 +25,4 @@
 
 採用判断に使った性能測定、自動テスト、ユーザーのmacOS実機検証の範囲は [ADR-0010の採用根拠](adr/0010-evaluate-native-gpui-terminal.md#採用根拠) を参照。PoCで得た結果を製品版の合格条件には流用せず、製品移行後に回帰検証する。
 
-次は [Phase 2の移行手順](plan/roadmap.md#phase-2--ターミナル未完了gpui移行) に沿って共通Action APIを移し、製品版の実機回帰を確認する。NixOS / Hyprland実機検証、アイドル時CPUと表示同期通知、`grid` の上流対応は [ADR-0010の残課題](adr/0010-evaluate-native-gpui-terminal.md#consequences) で管理する。
+[単一端末の共通Action API](implementation/phase2-gpui.md#共通action-api)のローカル実装と検証結果を記録した。Phase 2の残りは製品版の実機回帰を確認する。NixOS / Hyprland実機検証、アイドル時CPUと表示同期通知、`grid` の上流対応は [ADR-0010の残課題](adr/0010-evaluate-native-gpui-terminal.md#consequences) で管理する。

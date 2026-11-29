@@ -52,6 +52,8 @@ Rustを主要言語とし、GUIとターミナル描画にGPUI、VT処理にネ�
 
 ## References
 
+- [ADR-0011: GPUI単一端末の共通Action API](0011-gpui-terminal-actions.md)
+
 - 置換した判断：[ADR-0001](0001-adopt-typescript-tauri-rust.md)、[ADR-0003](0003-adopt-wterm-ghostty-wasm.md)、[ADR-0004](0004-zustand-action-registry.md)、[ADR-0005](0005-ipc-process-isolation-security.md)、[ADR-0009](0009-typescript-dictionary-i18n.md)
 - 継続する判断：[ADR-0002](0002-adopt-herdr-core.md)、[ADR-0006](0006-external-node-typescript-config.md)、[ADR-0007](0007-nix-pnpm-vite-plus.md)、[ADR-0008](0008-pty-iutf8-workaround.md)
 - [GPUI PoC検証レポート](../poc/gpui-terminal.md)、[Tauri版Phase 2実装・検証レポート](../implementation/phase2-terminal.md)

@@ -1,7 +1,7 @@
-//! Keyboard mapping and app shortcut separation for the GPUI live terminal.
+//! Keyboard mapping after GPUI action dispatch for the GPUI live terminal.
 //!
 //! Guarantees:
-//! - Never fires app shortcuts, Option-as-Meta, or raw PTY writes while IME composition is active.
+//! - Never sends Option-as-Meta or raw PTY writes while IME composition is active.
 //! - Lets unmodified / Shift-only printable keys and Space propagate to GPUI's platform
 //!   `NSTextInputContext` (or Wayland text-input) so English typing and Japanese IME / macSKK
 //!   both work natively through `EntityInputHandler`.
@@ -11,31 +11,12 @@
 use ghostty_vt::key::{Key, Mods};
 use gpui::Keystroke;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TerminalAppAction {
-    CopySelection,
-    Paste,
-    SelectAll,
-    ZoomIn,
-    ZoomOut,
-    ZoomReset,
-    CycleFont,
-    ToggleNerdFallback,
-    RestartSession,
-    #[cfg(target_os = "macos")]
-    ToggleRenderCache,
-    #[cfg(target_os = "macos")]
-    Quit,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyDispatchDecision {
     /// Let `NSTextInputContext` / `InputHandler` handle this keystroke (e.g. printable keys, IME).
     PassToIme,
     /// Suppress without forwarding to PTY (e.g. IME composing fallback).
     ConsumeNoPty,
-    /// Execute a terminal application shortcut.
-    AppAction(TerminalAppAction),
     /// Encode key through `libghostty-vt` key encoder and send to PTY.
     SendToTerminal {
         key: Key,
@@ -49,7 +30,6 @@ pub enum KeyDispatchDecision {
 pub fn classify_keydown(
     keystroke: &Keystroke,
     is_composing: bool,
-    has_selection: bool,
     mac_option_as_meta: bool,
 ) -> KeyDispatchDecision {
     if is_composing {
@@ -61,10 +41,6 @@ pub fn classify_keydown(
         return KeyDispatchDecision::ConsumeNoPty;
     }
 
-    if let Some(action) = match_app_action(keystroke, has_selection) {
-        return KeyDispatchDecision::AppAction(action);
-    }
-
     // Ignore bare modifier keysyms if any arrive
     if matches!(
         keystroke.key.as_str(),
@@ -73,7 +49,7 @@ pub fn classify_keydown(
         return KeyDispatchDecision::ConsumeNoPty;
     }
 
-    // Never swallow Command/Super shortcuts that were not matched above (let OS handle Cmd+H, Cmd+Tab, etc.)
+    // Never swallow Command/Super shortcuts that reach this fallback (let OS handle Cmd+H, Cmd+Tab, etc.)
     if keystroke.modifiers.platform {
         return KeyDispatchDecision::PassToIme;
     }
@@ -134,59 +110,6 @@ pub fn classify_keydown(
         mods,
         utf8,
         unshifted_codepoint,
-    }
-}
-
-pub fn match_app_action(keystroke: &Keystroke, has_selection: bool) -> Option<TerminalAppAction> {
-    #[cfg(target_os = "macos")]
-    {
-        let m = &keystroke.modifiers;
-        let key = keystroke.key.as_str();
-        if !m.platform || m.control || m.alt {
-            return None;
-        }
-        if m.shift {
-            return match key {
-                "+" | "=" => Some(TerminalAppAction::ZoomIn),
-                "f" => Some(TerminalAppAction::CycleFont),
-                "n" => Some(TerminalAppAction::ToggleNerdFallback),
-                "r" => Some(TerminalAppAction::RestartSession),
-                "c" => Some(TerminalAppAction::ToggleRenderCache),
-                _ => None,
-            };
-        }
-        match key {
-            "c" if has_selection => Some(TerminalAppAction::CopySelection),
-            "v" => Some(TerminalAppAction::Paste),
-            "a" => Some(TerminalAppAction::SelectAll),
-            "=" | "+" => Some(TerminalAppAction::ZoomIn),
-            "-" => Some(TerminalAppAction::ZoomOut),
-            "0" => Some(TerminalAppAction::ZoomReset),
-            "q" => Some(TerminalAppAction::Quit),
-            _ => None,
-        }
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        match_linux_app_action(keystroke, has_selection)
-    }
-}
-
-#[cfg(any(not(target_os = "macos"), test))]
-fn match_linux_app_action(keystroke: &Keystroke, has_selection: bool) -> Option<TerminalAppAction> {
-    let m = &keystroke.modifiers;
-    if !m.control || !m.shift || m.alt || m.platform {
-        return None;
-    }
-    match keystroke.key.as_str() {
-        "c" if has_selection => Some(TerminalAppAction::CopySelection),
-        "v" => Some(TerminalAppAction::Paste),
-        "a" => Some(TerminalAppAction::SelectAll),
-        "f" => Some(TerminalAppAction::CycleFont),
-        "n" => Some(TerminalAppAction::ToggleNerdFallback),
-        "r" => Some(TerminalAppAction::RestartSession),
-        _ => None,
     }
 }
 
@@ -373,7 +296,7 @@ mod tests {
             key_char: Some("a".into()),
         };
         assert_eq!(
-            classify_keydown(&plain_a, false, false, true),
+            classify_keydown(&plain_a, false, true),
             KeyDispatchDecision::PassToIme
         );
 
@@ -386,7 +309,7 @@ mod tests {
             key_char: Some("J".into()),
         };
         assert_eq!(
-            classify_keydown(&shift_j, false, false, true),
+            classify_keydown(&shift_j, false, true),
             KeyDispatchDecision::PassToIme
         );
 
@@ -399,7 +322,7 @@ mod tests {
             key_char: None,
         };
         assert!(matches!(
-            classify_keydown(&ctrl_c, false, true, true),
+            classify_keydown(&ctrl_c, false, true),
             KeyDispatchDecision::SendToTerminal {
                 key: Key::C,
                 mods,
@@ -416,7 +339,7 @@ mod tests {
             key_char: Some("∫".into()),
         };
         assert!(matches!(
-            classify_keydown(&opt_b, false, false, true),
+            classify_keydown(&opt_b, false, true),
             KeyDispatchDecision::SendToTerminal {
                 key: Key::B,
                 mods,
@@ -457,7 +380,7 @@ mod tests {
                 mods,
                 utf8,
                 unshifted_codepoint,
-            } = classify_keydown(&keystroke, false, false, true)
+            } = classify_keydown(&keystroke, false, true)
             else {
                 panic!("Ctrl+{symbol} did not reach the terminal");
             };
@@ -485,7 +408,7 @@ mod tests {
                 mods,
                 utf8,
                 unshifted_codepoint,
-            } = classify_keydown(&keystroke, false, false, true)
+            } = classify_keydown(&keystroke, false, true)
             else {
                 panic!("Alt+{symbol} did not reach the terminal");
             };
@@ -509,7 +432,7 @@ mod tests {
             mods,
             utf8,
             unshifted_codepoint,
-        } = classify_keydown(&ctrl_minus, false, false, true)
+        } = classify_keydown(&ctrl_minus, false, true)
         else {
             panic!("Ctrl+- did not reach the terminal in Kitty mode");
         };
@@ -553,7 +476,7 @@ mod tests {
                     mods,
                     utf8,
                     unshifted_codepoint,
-                } = classify_keydown(&stroke, false, false, true)
+                } = classify_keydown(&stroke, false, true)
                 else {
                     panic!("layout symbol must reach the terminal");
                 };
@@ -566,39 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn linux_leaves_navigation_and_control_symbols_to_pty() {
-        let mut key = Keystroke {
-            modifiers: Modifiers {
-                control: true,
-                ..Modifiers::none()
-            },
-            key: String::new(),
-            key_char: None,
-        };
-        for symbol in ["-", "=", "+", "0"] {
-            key.key = symbol.into();
-            assert_eq!(match_linux_app_action(&key, false), None);
-        }
-        key.modifiers.shift = true;
-        for (name, has_selection, expected) in [
-            ("c", false, None),
-            ("c", true, Some(TerminalAppAction::CopySelection)),
-            ("v", false, Some(TerminalAppAction::Paste)),
-            ("a", false, Some(TerminalAppAction::SelectAll)),
-            ("up", false, None),
-            ("down", false, None),
-            ("home", false, None),
-            ("f", false, Some(TerminalAppAction::CycleFont)),
-            ("n", false, Some(TerminalAppAction::ToggleNerdFallback)),
-            ("r", false, Some(TerminalAppAction::RestartSession)),
-        ] {
-            key.key = name.into();
-            assert_eq!(match_linux_app_action(&key, has_selection), expected);
-        }
-    }
-
-    #[test]
-    fn composing_suppresses_shortcuts_option_meta_and_pty_writes() {
+    fn composing_leaves_platform_shortcuts_and_escape_to_ime_and_blocks_enter() {
         let cmd_c = Keystroke {
             modifiers: Modifiers {
                 platform: true,
@@ -608,7 +499,7 @@ mod tests {
             key_char: None,
         };
         assert_eq!(
-            classify_keydown(&cmd_c, true, true, true),
+            classify_keydown(&cmd_c, true, true),
             KeyDispatchDecision::PassToIme
         );
 
@@ -618,7 +509,7 @@ mod tests {
             key_char: Some("\n".into()),
         };
         assert_eq!(
-            classify_keydown(&enter, true, false, true),
+            classify_keydown(&enter, true, true),
             KeyDispatchDecision::ConsumeNoPty
         );
 
@@ -628,74 +519,8 @@ mod tests {
             key_char: None,
         };
         assert_eq!(
-            classify_keydown(&escape, true, false, true),
+            classify_keydown(&escape, true, true),
             KeyDispatchDecision::PassToIme
         );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn cmd_q_quits_only_outside_ime_composition() {
-        let cmd_q = Keystroke {
-            modifiers: Modifiers::command(),
-            key: "q".into(),
-            key_char: None,
-        };
-        assert_eq!(
-            classify_keydown(&cmd_q, true, false, true),
-            KeyDispatchDecision::PassToIme
-        );
-        assert_eq!(
-            classify_keydown(&cmd_q, false, false, true),
-            KeyDispatchDecision::AppAction(TerminalAppAction::Quit)
-        );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn cmd_c_copies_only_when_selection_active_and_cmd_w_is_not_hijacked() {
-        let cmd_c = Keystroke {
-            modifiers: Modifiers::command(),
-            key: "c".into(),
-            key_char: None,
-        };
-        assert_eq!(
-            classify_keydown(&cmd_c, false, true, true),
-            KeyDispatchDecision::AppAction(TerminalAppAction::CopySelection)
-        );
-        assert_eq!(
-            classify_keydown(&cmd_c, false, false, true),
-            KeyDispatchDecision::PassToIme
-        );
-        let cmd_w = Keystroke {
-            key: "w".into(),
-            ..cmd_c
-        };
-        assert_eq!(
-            classify_keydown(&cmd_w, false, true, true),
-            KeyDispatchDecision::PassToIme
-        );
-    }
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn ctrl_shift_c_copies_selection_and_ctrl_c_reaches_the_pty() {
-        let mut keystroke = Keystroke {
-            modifiers: Modifiers {
-                control: true,
-                shift: true,
-                ..Default::default()
-            },
-            key: "c".into(),
-            key_char: None,
-        };
-        assert_eq!(
-            classify_keydown(&keystroke, false, true, false),
-            KeyDispatchDecision::AppAction(TerminalAppAction::CopySelection),
-        );
-        keystroke.modifiers.shift = false;
-        assert!(matches!(
-            classify_keydown(&keystroke, false, true, false),
-            KeyDispatchDecision::SendToTerminal { .. },
-        ));
     }
 }

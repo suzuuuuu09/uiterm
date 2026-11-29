@@ -32,6 +32,9 @@ tokio = { version = "1", features = [
 unicode-segmentation = "1.12"
 unicode-width = "0.2"
 
+[dev-dependencies]
+gpui = { version = "0.2.2", features = ["test-support"] }
+
 [profile.release]
 opt-level = 3
 lto = "thin"
