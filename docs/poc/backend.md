@@ -31,16 +31,16 @@ IPC 通信仕様については [docs/poc/interface.md](./interface.md) を参�
 
 ## 2. 実装済み PoC コンポーネント
 
-- **開発基盤**: [flake.nix](../../flake.nix), [package.json](../../package.json), [src-tauri/Cargo.toml](../../src-tauri/Cargo.toml), [src-tauri/tauri.conf.json](../../src-tauri/tauri.conf.json)
-- **IPC 契約・モック**: [docs/poc/interface.md](./interface.md), [src/ipc/types.ts](../../src/ipc/types.ts), [src/ipc/client.ts](../../src/ipc/client.ts), [src/ipc/mock.ts](../../src/ipc/mock.ts)
+- **開発基盤**: [flake.nix](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/flake.nix), [package.json](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/package.json), [src-tauri/Cargo.toml](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src-tauri/Cargo.toml), [src-tauri/tauri.conf.json](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src-tauri/tauri.conf.json)
+- **IPC 契約・モック**: [docs/poc/interface.md](./interface.md), [src/ipc/types.ts](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src/ipc/types.ts), [src/ipc/client.ts](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src/ipc/client.ts), [src/ipc/mock.ts](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src/ipc/mock.ts)
 - **`herdr-core` Rust アダプター**:
-  - [src-tauri/src/herdr/protocol.rs](../../src-tauri/src/herdr/protocol.rs) — Framed Mode バイナリコーデック（kind 0〜6）
-  - [src-tauri/src/herdr/process.rs](../../src-tauri/src/herdr/process.rs) — 隔離 `herdr-core` デーモン起動・ヘルスチェック・終了クリーンアップ
-  - [src-tauri/src/herdr/client.rs](../../src-tauri/src/herdr/client.rs) — Unix Domain Socket 多重化クライアント（JSON-RPC, Attach ストリーム, Events 購読, フロー制御, 自動応答分離）
-  - [src-tauri/src/herdr/types.rs](../../src-tauri/src/herdr/types.rs) — OpenRPC 準拠の型定義
-- **Tauri 2 IPC**: [src-tauri/src/commands.rs](../../src-tauri/src/commands.rs) — Raw Binary Channel (`Channel<Response>`) と Raw Binary Input (`Request` / `InvokeBody::Raw`) を用いたゼロ Base64 転送
-- **TypeScript 設定ランタイム PoC**: [src-tauri/src/config_runtime.rs](../../src-tauri/src/config_runtime.rs), [poc/config-runtime/worker.mjs](../../poc/config-runtime/worker.mjs), [poc/config-runtime/api.ts](../../poc/config-runtime/api.ts), [poc/config-runtime/sample.config.ts](../../poc/config-runtime/sample.config.ts)
-- **統合テスト・ベンチマーク**: [src-tauri/tests/herdr_integration.rs](../../src-tauri/tests/herdr_integration.rs), [src-tauri/src/bin/poc_bench.rs](../../src-tauri/src/bin/poc_bench.rs)
+  - [src-tauri/src/herdr/protocol.rs](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src-tauri/src/herdr/protocol.rs) — Framed Mode バイナリコーデック（kind 0〜6）
+  - [src-tauri/src/herdr/process.rs](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src-tauri/src/herdr/process.rs) — 隔離 `herdr-core` デーモン起動・ヘルスチェック・終了クリーンアップ
+  - [src-tauri/src/herdr/client.rs](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src-tauri/src/herdr/client.rs) — Unix Domain Socket 多重化クライアント（JSON-RPC, Attach ストリーム, Events 購読, フロー制御, 自動応答分離）
+  - [src-tauri/src/herdr/types.rs](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src-tauri/src/herdr/types.rs) — OpenRPC 準拠の型定義
+- **Tauri 2 IPC**: [src-tauri/src/commands.rs](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src-tauri/src/commands.rs) — Raw Binary Channel (`Channel<Response>`) と Raw Binary Input (`Request` / `InvokeBody::Raw`) を用いたゼロ Base64 転送
+- **TypeScript 設定ランタイム PoC**: [src-tauri/src/config_runtime.rs](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src-tauri/src/config_runtime.rs), [poc/config-runtime/worker.mjs](../../poc/config-runtime/worker.mjs), [poc/config-runtime/api.ts](../../poc/config-runtime/api.ts), [poc/config-runtime/sample.config.ts](../../poc/config-runtime/sample.config.ts)
+- **統合テスト・ベンチマーク**: [src-tauri/tests/herdr_integration.rs](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src-tauri/tests/herdr_integration.rs), [src-tauri/src/bin/poc_bench.rs](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src-tauri/src/bin/poc_bench.rs)
 
 ---
 

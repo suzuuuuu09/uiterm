@@ -30,7 +30,7 @@ description: "uiterm Phase 0 の独立検証と移行判定"
 | 作成失敗と終了         | アタッチ失敗、作成進行中の全タブ破棄、古いアタッチの使用をテストした。隔離コアの通常停止でソケットを含む作業ディレクトリの解放を確認した。                                        | マウント済みアダプターと作成済み端末をロールバックする。コアはアプリ管理下の子プロセスとして立ち上げ、通常終了時は公開 `server stop` で停止し、終了を待つ。                                                                                                                 |
 | エラーと上限           | コード上でキュー確保待ち・RPC・hello を確認した。クレジット上限だけでは RESIZE、イベント、送信側の保留 RPC は制約されない。                                                       | 入力ヘッダー、グリッド寸法、送信フレーム長を検証する。アタッチ前の ACK は合算する。入力はアタッチ後も順番に IPC へ送り、待機分を256件、送信中も含めて1 MiBを上限とする。切断した接続へ自動再送しない。                                                                      |
 
-[IPC 仕様](./interface.md) [Rust 統合テスト](../../src-tauri/tests/herdr_integration.rs) [herdr-core v0.1.22 wire 仕様](https://github.com/herdrdev/herdr-core/blob/v0.1.22/schema/README.md) [固定版コアの受信・送信処理](https://github.com/herdrdev/herdr-core/blob/v0.1.22/crates/herdr-core/src/server.rs)
+[IPC 仕様](./interface.md) [Rust 統合テスト](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src-tauri/tests/herdr_integration.rs) [herdr-core v0.1.22 wire 仕様](https://github.com/herdrdev/herdr-core/blob/v0.1.22/schema/README.md) [固定版コアの受信・送信処理](https://github.com/herdrdev/herdr-core/blob/v0.1.22/crates/herdr-core/src/server.rs)
 
 Tauri の固定版 Channel は 1,024 バイト未満の Raw を JS 評価用の数値配列に変換し、より大きいフレームには fetch 経路を使う。フレームサイズによって転送コストが異なる。[Tauri 2.12.7 Channel 実装](https://docs.rs/tauri/2.12.7/src/tauri/ipc/channel.rs.html)
 
@@ -42,7 +42,7 @@ Tauri の固定版 Channel は 1,024 バイト未満の Raw を JS 評価用の�
 
 UI Events の仕様では、変換セッション内のキーイベントに `isComposing` が付く。WebKit には macOS で `compositionend` が確定 Enter の `keydown` に先行する履歴があり、`isComposing` だけでは判別できない既存 OS が対象に残る。修正は WebKit の上流に入った。今回の macOS 15.5 に含まれる WKWebView でのイベント順は手動試験で確認する。フォーカスを失ったときの `compositionend` に関する報告もある。[UI Events](https://www.w3.org/TR/uievents/#events-composition-key-events) [WebKit #165004](https://bugs.webkit.org/show_bug.cgi?id=165004) [WebKit #311717](https://bugs.webkit.org/show_bug.cgi?id=311717) [WebKit #164369](https://bugs.webkit.org/show_bug.cgi?id=164369)
 
-固定版 `@wterm/dom` の入力実装は変換中フラグ、`isComposing`、`keyCode === 229` のいずれかで端末キーへの変換を抑える。合成イベントのテストでは候補操作中の Backspace、矢印、Ctrl+C と、`compositionend` 後の 229 の Enter が PTY 入力にならず、重複する `input` イベントも抑制された。次の通常 Enter は CR になった。将来のアプリ共通キーバインドも同じ保護が必要になる。元の PoC のキャプチャリスナーはイベントの観測だけを行う。[wterm](https://github.com/vercel-labs/wterm) [日本語の回帰テスト](../../src/terminal/__tests__/unicode.test.mjs)
+固定版 `@wterm/dom` の入力実装は変換中フラグ、`isComposing`、`keyCode === 229` のいずれかで端末キーへの変換を抑える。合成イベントのテストでは候補操作中の Backspace、矢印、Ctrl+C と、`compositionend` 後の 229 の Enter が PTY 入力にならず、重複する `input` イベントも抑制された。次の通常 Enter は CR になった。将来のアプリ共通キーバインドも同じ保護が必要になる。元の PoC のキャプチャリスナーはイベントの観測だけを行う。[wterm](https://github.com/vercel-labs/wterm) [日本語の回帰テスト](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src/terminal/__tests__/unicode.test.mjs)
 
 固定版 libghostty WASM に UTF-8 を1バイトずつ渡し、ASCII、半角カナ、全角英字・漢字、曖昧幅の `α`、結合文字 `é`、ZWJ 絵文字 `👩‍💻` のセル境界を確認した。この設定では `α` は1セル。East Asian Width の曖昧幅は文脈に依存する。結合列の区切り、セル幅、フォールバックで選ばれる書体はそれぞれ別の性質なので、字形と描画位置は実ウィンドウで確認する。[Unicode UAX #11](https://www.unicode.org/reports/tr11/) [Unicode UAX #29](https://www.unicode.org/reports/tr29/)
 
@@ -52,7 +52,7 @@ UI Events の仕様では、変換セッション内のキーイベントに `is
 
 修正先は **herdr-core**。固定版 `6e29846` と調査時点の上流 HEAD `329cb66` の Unix `spawn_pty` は初期 termios を指定せずに `openpty` を呼ぶ。上流で slave 側の既存 termios を取得し、対応 OS の UTF-8 PTY で `IUTF8` を追加して子プロセス起動前に設定する。固定値で他のフラグまで上書きする必要はない。macOS と Linux で既存設定の保持と上記バイト列を回帰テストする。追跡用の上流 Issue は調査時点で特定できなかった。[固定版の PTY 初期化](https://github.com/herdrdev/herdr-core/blob/v0.1.22/crates/herdr-core/src/platform/unix.rs) [上流 HEAD の同箇所](https://github.com/herdrdev/herdr-core/blob/329cb66ebce5eca3d917fcf7364a099046979b49/crates/herdr-core/src/platform/unix.rs) [Apple XNU tty.c](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/tty.c) [Linux n_tty.c](https://github.com/torvalds/linux/blob/master/drivers/tty/n_tty.c)
 
-uiterm が管理するのはシェルとロケールの初期値。指定がない場合は `getpwuid_r(geteuid())` の `pw_shell` を優先して、取得不可時は `SHELL` を参照する。ログインシェルとして登録された実行ファイルを選び、`-l` は付けない。空または欠落した `LANG` に対して UTF-8 の `LC_CTYPE`、macOS の `en_US.UTF-8`、Linux の `C.UTF-8` を候補とする。呼び出し元が指定した `LC_ALL`、`LC_CTYPE`、`LANG` は保持する。対話シェルの行編集やロケール補完を行っても、カーネルの `IUTF8` フラグは独立している。[GNU libc ユーザー検索](https://www.gnu.org/software/libc/manual/html_node/Lookup-User.html) [uiterm の端末作成コマンド](../../src-tauri/src/commands.rs)
+uiterm が管理するのはシェルとロケールの初期値。指定がない場合は `getpwuid_r(geteuid())` の `pw_shell` を優先して、取得不可時は `SHELL` を参照する。ログインシェルとして登録された実行ファイルを選び、`-l` は付けない。空または欠落した `LANG` に対して UTF-8 の `LC_CTYPE`、macOS の `en_US.UTF-8`、Linux の `C.UTF-8` を候補とする。呼び出し元が指定した `LC_ALL`、`LC_CTYPE`、`LANG` は保持する。対話シェルの行編集やロケール補完を行っても、カーネルの `IUTF8` フラグは独立している。[GNU libc ユーザー検索](https://www.gnu.org/software/libc/manual/html_node/Lookup-User.html) [uiterm の端末作成コマンド](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src-tauri/src/commands.rs)
 
 ### macOS 日本語 IME の手動確認
 

@@ -87,7 +87,7 @@ description: "uiterm Phase 0 フロントエンド・ターミナル描画の技
 
 ### 3.2 日本語・文字幅テストパターンの実装
 
-PoC（[src/transport/mockHerdrTransport.ts](../../src/transport/mockHerdrTransport.ts) および [src/App.tsx](../../src/App.tsx)）に以下の検証ツールを実装した：
+PoC（[src/transport/mockHerdrTransport.ts](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/transport/mockHerdrTransport.ts) および [src/App.tsx](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/App.tsx)）に以下の検証ツールを実装した：
 
 - 全角・半角の桁揃え比較（ASCII 40 桁 vs 全角 20 文字）
 - 曖昧幅文字（`○●△▲□■☆★※→←↑↓`）、半角カナ、絵文字・ZWJ 結合（`👨‍💻 🇯🇵 👨‍👩‍👧‍👦 👍🏽`）、NFD 結合文字（`か\u3099`, `e\u0301`）、罫線ボックス
@@ -124,7 +124,7 @@ PoC（[src/transport/mockHerdrTransport.ts](../../src/transport/mockHerdrTranspo
 
 ## 5. バックエンド連携（`docs/poc/interface.md`）の検証
 
-バックエンド担当者が定義した [docs/poc/interface.md](./interface.md) および [src/ipc/types.ts](../../src/ipc/types.ts) / [src/ipc/client.ts](../../src/ipc/client.ts) / [src/ipc/mock.ts](../../src/ipc/mock.ts) に従い、[src/terminal/sessionManager.ts](../../src/terminal/sessionManager.ts) を実装・接続した。
+バックエンド担当者が定義した [docs/poc/interface.md](./interface.md) および [src/ipc/types.ts](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/ipc/types.ts) / [src/ipc/client.ts](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/ipc/client.ts) / [src/ipc/mock.ts](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/ipc/mock.ts) に従い、[src/terminal/sessionManager.ts](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/terminal/sessionManager.ts) を実装・接続した。
 
 ### 5.1 検証項目ごとの確認結果
 
@@ -134,7 +134,7 @@ PoC（[src/transport/mockHerdrTransport.ts](../../src/transport/mockHerdrTranspo
 2. **ユーザー入力と端末自動応答の分離（最重要課題）**：
    - `docs/poc/interface.md` 第4章では、`terminalWrite(attachId, data, kind)` において端末自動応答に `kind: "automatic"`（`herdr-core` の `AUTOMATIC_INPUT` フレーム kind 6）を指定することが求められている。
    - **`wterm` (`@wterm/dom@0.6.0`) の挙動**：`WTerm` はユーザー入力と `bridge.getResponse()`（DA1/DA2/DSR/OSC 11 等への自動応答）を同じ `onData` コールバックへ流す。しかし、同期コアである `GhosttyCore` 使用時は `_drainResponses()` が `term.write(bytes)` の **同期実行中** に呼ばれる。
-   - **実装した分離手法**：[src/terminal/wtermAdapter.ts](../../src/terminal/wtermAdapter.ts) で `this.isWriting = true` フラグで `term.write(bytes)` を囲み、`isWriting === true` 中の `onData` を `onAutoResponse`（`kind: "automatic"` または抑制）へ振り分けることで、バイト内容の推測に頼らず分離できることを確認した。
+   - **実装した分離手法**：[src/terminal/wtermAdapter.ts](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/terminal/wtermAdapter.ts) で `this.isWriting = true` フラグで `term.write(bytes)` を囲み、`isWriting === true` 中の `onData` を `onAutoResponse`（`kind: "automatic"` または抑制）へ振り分けることで、バイト内容の推測に頼らず分離できることを確認した。
    - **注意点**：将来 `@wterm/core` の Web Worker コア（非同期書き込み）へ移行するとこの同期フラグは使えなくなるため、本番実装では `@wterm/dom` 上流へ `onResponse` コールバック分離を要望するか、薄いラッパーで `core.getResponse()` をフックする設計が望ましい。
 3. **リサイズ・フォーカス**：
    - フロントエンド側リサイズ → `terminalResize(attachId, cols, rows)`。
@@ -266,10 +266,10 @@ PoC（[src/transport/mockHerdrTransport.ts](../../src/transport/mockHerdrTranspo
 
 ## 9. 成果物一覧
 
-- フロントエンド PoC エントリ・UI：[src/App.tsx](../../src/App.tsx), [src/components/TerminalPane.tsx](../../src/components/TerminalPane.tsx)
-- 描画ライブラリアダプター：[src/terminal/types.ts](../../src/terminal/types.ts), [src/terminal/wtermAdapter.ts](../../src/terminal/wtermAdapter.ts), [src/terminal/gespenstAdapter.ts](../../src/terminal/gespenstAdapter.ts), [src/terminal/ghosttyWebAdapter.ts](../../src/terminal/ghosttyWebAdapter.ts), [src/terminal/xtermAdapter.ts](../../src/terminal/xtermAdapter.ts), [src/terminal/createAdapter.ts](../../src/terminal/createAdapter.ts)
-- セッション管理（`UitermBackendClient` 接続・非 React バイナリパイプ）：[src/terminal/sessionManager.ts](../../src/terminal/sessionManager.ts)
-- 状態管理（Zustand Vanilla）：[src/store/pocStore.ts](../../src/store/pocStore.ts)
-- 国際化辞書（TypeScript 辞書、`i18next` 不使用）：[src/i18n/dict.ts](../../src/i18n/dict.ts)
-- スキーマ検証（Valibot）・テストペイロード：[src/transport/schemas.ts](../../src/transport/schemas.ts), [src/transport/mockHerdrTransport.ts](../../src/transport/mockHerdrTransport.ts)
-- 単体テスト・ヘッドレスベンチマーク：[src/terminal/**tests**/poc.test.ts](../../src/terminal/__tests__/poc.test.ts), [scripts/bench-terminals.mjs](../../scripts/bench-terminals.mjs)
+- フロントエンド PoC エントリ・UI：[src/App.tsx](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/App.tsx), [src/components/TerminalPane.tsx](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/components/TerminalPane.tsx)
+- 描画ライブラリアダプター：[src/terminal/types.ts](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/terminal/types.ts), [src/terminal/wtermAdapter.ts](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/terminal/wtermAdapter.ts), [src/terminal/gespenstAdapter.ts](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/terminal/gespenstAdapter.ts), [src/terminal/ghosttyWebAdapter.ts](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/terminal/ghosttyWebAdapter.ts), [src/terminal/xtermAdapter.ts](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/terminal/xtermAdapter.ts), [src/terminal/createAdapter.ts](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/terminal/createAdapter.ts)
+- セッション管理（`UitermBackendClient` 接続・非 React バイナリパイプ）：[src/terminal/sessionManager.ts](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/terminal/sessionManager.ts)
+- 状態管理（Zustand Vanilla）：[src/store/pocStore.ts](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/store/pocStore.ts)
+- 国際化辞書（TypeScript 辞書、`i18next` 不使用）：[src/i18n/dict.ts](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/i18n/dict.ts)
+- スキーマ検証（Valibot）・テストペイロード：[src/transport/schemas.ts](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/transport/schemas.ts), [src/transport/mockHerdrTransport.ts](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/transport/mockHerdrTransport.ts)
+- 単体テスト・ヘッドレスベンチマーク：[src/terminal/**tests**/poc.test.ts](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/src/terminal/__tests__/poc.test.ts), [scripts/bench-terminals.mjs](https://github.com/suzuuuuu09/uiterm/blob/7dc94580485f81c07204552dc5262b75bf6cfd32/scripts/bench-terminals.mjs)

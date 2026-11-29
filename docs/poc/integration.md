@@ -14,13 +14,13 @@ description: "uiterm Phase 0 統合検証・性能測定・最終技術選定レ
 
 ### 1.1 `attachId = 0` 先行送信レースの修正（フロントエンド＋バックエンド二重防御）
 
-- **問題**: [src/terminal/sessionManager.ts](../../src/terminal/sessionManager.ts) において、`terminalAttach()` の Promise が解決して `session.attachId` が設定される前に、初回リペイントの Tauri Channel コールバック（16 KiB 以上のデータによる `terminalAck` や、端末クエリによる `onAutoResponse`）や `ResizeObserver` / ユーザー入力が発火した場合、`attachId = 0`（JSON-RPC 制御チャンネル）宛てにフレームが送信される可能性があった。
+- **問題**: [src/terminal/sessionManager.ts](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src/terminal/sessionManager.ts) において、`terminalAttach()` の Promise が解決して `session.attachId` が設定される前に、初回リペイントの Tauri Channel コールバック（16 KiB 以上のデータによる `terminalAck` や、端末クエリによる `onAutoResponse`）や `ResizeObserver` / ユーザー入力が発火した場合、`attachId = 0`（JSON-RPC 制御チャンネル）宛てにフレームが送信される可能性があった。
 - **修正**:
-  - **フロントエンド（[src/terminal/sessionManager.ts](../../src/terminal/sessionManager.ts)）**: `session.attachId > 0` を全送信 IPC の前提条件とし、アタッチ完了前に発生した `unackedBytes`・`pendingWrites`（`user` / `automatic`）・`pendingResize` をキューに保持し、`terminalAttach()` 解決直後に実 `attachId` で一括フラッシュする `flushPostAttach()` を実装。
-  - **バックエンド（[src-tauri/src/herdr/client.rs](../../src-tauri/src/herdr/client.rs)）**: `terminal_detach` / `terminal_write` / `terminal_resize` / `terminal_focus` / `terminal_facts` / `terminal_ack` で `attach_id == 0` を明示的に拒否する `ensure_valid_attach_id()` を追加（`code: "invalid_args"`）。
+  - **フロントエンド（[src/terminal/sessionManager.ts](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src/terminal/sessionManager.ts)）**: `session.attachId > 0` を全送信 IPC の前提条件とし、アタッチ完了前に発生した `unackedBytes`・`pendingWrites`（`user` / `automatic`）・`pendingResize` をキューに保持し、`terminalAttach()` 解決直後に実 `attachId` で一括フラッシュする `flushPostAttach()` を実装。
+  - **バックエンド（[src-tauri/src/herdr/client.rs](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src-tauri/src/herdr/client.rs)）**: `terminal_detach` / `terminal_write` / `terminal_resize` / `terminal_focus` / `terminal_facts` / `terminal_ack` で `attach_id == 0` を明示的に拒否する `ensure_valid_attach_id()` を追加（`code: "invalid_args"`）。
 - **検証**:
-  - Vitest（[src/terminal/**tests**/poc.test.ts](../../src/terminal/__tests__/poc.test.ts)）：`terminalAttach()` 解決前に 20 KiB のデータと自動応答を発生させ、`attachId = 0` での送信が 0 件であること、解決後に実 `attachId = 7` で ACK・自動応答がフラッシュされることを検証済み。
-  - Rust 統合テスト（[src-tauri/tests/herdr_integration.rs](../../src-tauri/tests/herdr_integration.rs)）：`terminal_ack(0, ...)` / `terminal_write(0, ...)` が `invalid_args` で安全に拒否されることを検証済み。
+  - Vitest（[src/terminal/**tests**/poc.test.ts](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src/terminal/__tests__/poc.test.ts)）：`terminalAttach()` 解決前に 20 KiB のデータと自動応答を発生させ、`attachId = 0` での送信が 0 件であること、解決後に実 `attachId = 7` で ACK・自動応答がフラッシュされることを検証済み。
+  - Rust 統合テスト（[src-tauri/tests/herdr_integration.rs](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src-tauri/tests/herdr_integration.rs)）：`terminal_ack(0, ...)` / `terminal_write(0, ...)` が `invalid_args` で安全に拒否されることを検証済み。
 
 ### 1.2 バックエンド起点リサイズ通知のループ防止
 
@@ -36,7 +36,7 @@ description: "uiterm Phase 0 統合検証・性能測定・最終技術選定レ
   - `session.disposed` フラグにより破棄後の遅延フレーム書き込み・ACK 送信を防止。
   - `startEventStream()` により `eventsSubscribe()` を接続し、OSC 7501 状態遷移（`status` / `turn`）・セッション終了（`finished`）・切断（`disconnected`）を診断ログへ出力。
   - ツールバーに実行モード表示（`tauri+herdr-core` / `mock`）を追加。
-  - [src-tauri/Cargo.toml](../../src-tauri/Cargo.toml) に `default-run = "uiterm"`、[src-tauri/tauri.conf.json](../../src-tauri/tauri.conf.json) に macOS `.app` バンドル設定を追加。
+  - [src-tauri/Cargo.toml](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src-tauri/Cargo.toml) に `default-run = "uiterm"`、[src-tauri/tauri.conf.json](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src-tauri/tauri.conf.json) に macOS `.app` バンドル設定を追加。
 
 ### 1.4 Tauri 実ウィンドウ起動および CLI / TUI 互換性
 
@@ -55,7 +55,7 @@ description: "uiterm Phase 0 統合検証・性能測定・最終技術選定レ
   - **根本原因**:
     1. `nix develop` が `$SHELL` を Nix stdenv の最小 `bash`（`bash-5.3p20`・readline 非搭載）に上書きしていたため、シェルがカーネル canonical（cooked）モードで動作していた。
     2. `herdr-core` が開く macOS PTY の termios が `-iutf8`（UTF-8 入力モード OFF）かつ `LANG=""` だったため、cooked モードでの Backspace が 1 文字（2 カラム）ではなく 1 バイト（3 バイト = 3 カラム）単位で `\b \b` を出力し、全角 9 文字（18 カラム / 27 バイト）の削除で 9 カラム余計に消えてプロンプトが削られた。
-  - **修正**: [src-tauri/src/commands.rs](../../src-tauri/src/commands.rs) の `terminal_create` にて、`argv` / `line` 未指定時は OS のユーザーアカウントに設定されたデフォルトログインシェル（Unix の `getpwuid(geteuid())->pw_shell`、取得不可時のみ `$SHELL` へフォールバック）を使用するよう変更し、`LANG` が空の場合は UTF-8 ロケール（`LC_CTYPE` または `en_US.UTF-8`）を補完するようにした。
+  - **修正**: [src-tauri/src/commands.rs](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src-tauri/src/commands.rs) の `terminal_create` にて、`argv` / `line` 未指定時は OS のユーザーアカウントに設定されたデフォルトログインシェル（Unix の `getpwuid(geteuid())->pw_shell`、取得不可時のみ `$SHELL` へフォールバック）を使用するよう変更し、`LANG` が空の場合は UTF-8 ロケール（`LC_CTYPE` または `en_US.UTF-8`）を補完するようにした。
   - **補足（Phase 1 以降の課題）**: cooked モードで動く単純な CLI（`cat`・`read` 等）でも全角削除が崩れないよう、`herdr-core` 側 PTY 初期化で `IUTF8` フラグを有効化する提案・検証を行うことが望ましい。
 
 ---
@@ -197,7 +197,7 @@ NixOS 実機での確認観点：
 
 ## 7. Phase 0 最終検証・最終性能測定（2026-11-26 統合後）
 
-両エージェント（品質保証・実装整理）の成果が `main`（`5ea6c3d`）へマージされた後の最終構成に対し、ローカル作業ツリーの [src-tauri/src/commands.rs](../../src-tauri/src/commands.rs) 調整（デフォルトログインシェル `-l` 付与および XDG ディレクトリ復元）を含む状態で最終検証と最終性能測定を実施した。
+両エージェント（品質保証・実装整理）の成果が `main`（`5ea6c3d`）へマージされた後の最終構成に対し、ローカル作業ツリーの [src-tauri/src/commands.rs](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src-tauri/src/commands.rs) 調整（デフォルトログインシェル `-l` 付与および XDG ディレクトリ復元）を含む状態で最終検証と最終性能測定を実施した。
 
 ### 7.1 ユーザーによる macOS 実機手動検証結果
 
