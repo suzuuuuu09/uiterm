@@ -15,8 +15,8 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use fonts::{
-    DEFAULT_FONT_SIZE, FontPreset, FontSettings, MAX_FONT_FAMILY_LENGTH, clamp_font_size,
-    clamp_line_height, layout_cells, string_cell_width,
+    FontPreset, FontSettings, MAX_FONT_FAMILY_LENGTH, clamp_font_size, clamp_line_height,
+    layout_cells, string_cell_width,
 };
 use ghostty_vt::key::{Key as VtKey, Mods as VtMods};
 use ghostty_vt::mouse::{
@@ -41,8 +41,8 @@ use herdr::{
 use ime::{ImeBuffer, TerminalImeState};
 use input::{KeyDispatchDecision, TerminalAppAction, classify_keydown};
 use renderer::{
-    ImeOverlayState, PreparedTerminalFrame, RenderCacheMode, RenderStyleConfig, RowShapeCache,
-    measure_cell_metrics, paint_terminal_frame,
+    CellMetrics, ImeOverlayState, PreparedTerminalFrame, RenderCacheMode, RenderStyleConfig,
+    RowShapeCache, measure_cell_metrics, paint_terminal_frame,
 };
 use settings::{DEFAULT_THEME, MAX_SCROLLBACK_LINES, MIN_SCROLLBACK_LINES, VtSettings};
 use vt::{MAX_GRID_DIMENSION, VtTerminal, current_rss_mib, make_10k_payload};
@@ -355,12 +355,16 @@ struct LiveTerminalView {
 }
 
 impl LiveTerminalView {
-    fn new(config: CliConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        config: CliConfig,
+        style: RenderStyleConfig,
+        metrics: CellMetrics,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle);
 
-        let style = RenderStyleConfig::new(config.font.clone());
-        let metrics = measure_cell_metrics(window.text_system(), &style);
         let vt =
             VtTerminal::new(config.cols, config.rows, config.terminal).expect("create VtTerminal");
         let cache = RowShapeCache::new(config.render_mode);
@@ -730,7 +734,7 @@ impl LiveTerminalView {
                 cx.notify();
             }
             TerminalAppAction::ZoomReset => {
-                self.style.settings.font_size = DEFAULT_FONT_SIZE;
+                self.style.settings.font_size = self.config.font.font_size;
                 self.cache.clear();
                 cx.notify();
             }
@@ -1773,6 +1777,14 @@ fn session_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui:
         .child(label)
 }
 
+fn live_window_size(config: &CliConfig, metrics: &CellMetrics) -> gpui::Size<Pixels> {
+    let toolbar_h = if config.minimal { 0.0 } else { 30.0 };
+    let width = f32::from(metrics.cell_width) * f32::from(config.cols) + TERM_PAD_X * 2.0;
+    let height =
+        f32::from(metrics.row_height) * f32::from(config.rows) + TERM_PAD_Y * 2.0 + toolbar_h;
+    size(px(width.ceil()), px(height.ceil()))
+}
+
 fn main() {
     let raw_os_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if raw_os_args
@@ -1872,22 +1884,21 @@ fn main() {
             cx.on_action(|_: &QuitPoc, cx| cx.quit());
         }
 
-        let est_cell_w = cfg.font.font_size * 0.6025;
-        let est_row_h = (cfg.font.font_size * cfg.font.line_height).ceil();
-        let win_size = match cfg.mode {
-            RunMode::LiveTerminal => {
-                let w = (cfg.cols as f32 * est_cell_w + TERM_PAD_X * 2.0 + 4.0).ceil();
-                let toolbar_h = if cfg.minimal { 0.0 } else { 30.0 };
-                let h = (cfg.rows as f32 * est_row_h + TERM_PAD_Y * 2.0 + toolbar_h).ceil();
-                size(px(w), px(h))
-            }
-            RunMode::BenchWindow => {
+        let live_setup = (cfg.mode == RunMode::LiveTerminal).then(|| {
+            let style = RenderStyleConfig::new(cfg.font.clone());
+            let metrics = measure_cell_metrics(cx.text_system(), &style);
+            (style, metrics)
+        });
+        let win_size = match &live_setup {
+            Some((_, metrics)) => live_window_size(&cfg, metrics),
+            None if cfg.mode == RunMode::BenchWindow => {
+                let est_cell_w = cfg.font.font_size * 0.6025;
+                let est_row_h = (cfg.font.font_size * cfg.font.line_height).ceil();
                 let w = (cfg.cols as f32 * est_cell_w + TERM_PAD_X * 2.0 + 4.0).ceil();
                 let h = (cfg.rows as f32 * est_row_h + TERM_PAD_Y * 2.0).ceil();
                 size(px(w), px(h))
             }
-            RunMode::ProbeUi | RunMode::ProbeFonts => size(px(920.0), px(420.0)),
-            RunMode::BenchVt => unreachable!("headless benchmark runs before GPUI"),
+            None => size(px(920.0), px(420.0)),
         };
 
         let bounds = Bounds::centered(None, win_size, cx);
@@ -1897,10 +1908,10 @@ fn main() {
         };
 
         let cfg_clone = cfg.clone();
-        match cfg.mode {
-            RunMode::LiveTerminal => {
+        match live_setup {
+            Some((style, metrics)) => {
                 cx.open_window(window_opts, |window, cx| {
-                    cx.new(|cx| LiveTerminalView::new(cfg_clone, window, cx))
+                    cx.new(|cx| LiveTerminalView::new(cfg_clone, style, metrics, window, cx))
                 })
                 .expect("open live GPUI terminal window");
             }
@@ -1955,6 +1966,25 @@ mod tests {
     }
 
     #[test]
+    fn initial_window_fits_requested_columns_for_distinct_font_widths() {
+        let mut config = CliConfig::parse(&["uiterm".into()]);
+        config.minimal = true;
+        for cell_width in [8.43, 11.66] {
+            let metrics = CellMetrics {
+                cell_width: px(cell_width),
+                row_height: px(21.0),
+            };
+            let viewport = live_window_size(&config, &metrics);
+            let cols = ((f32::from(viewport.width) - TERM_PAD_X * 2.0) / cell_width).floor();
+            assert_eq!(cols, f32::from(config.cols));
+            assert_eq!(
+                viewport.height,
+                px(21.0 * f32::from(config.rows) + TERM_PAD_Y * 2.0)
+            );
+        }
+    }
+
+    #[test]
     fn command_line_dimensions_and_history_are_bounded() {
         let args = [
             "uiterm",
@@ -1971,7 +2001,7 @@ mod tests {
         let config = CliConfig::parse(&args);
         assert_eq!((config.cols, config.rows), (MAX_GRID_DIMENSION, 1));
         assert_eq!(config.terminal.scrollback_lines, MAX_SCROLLBACK_LINES);
-        assert_eq!(config.font.font_size, DEFAULT_FONT_SIZE);
+        assert_eq!(config.font.font_size, fonts::DEFAULT_FONT_SIZE);
     }
 
     #[test]

@@ -1,7 +1,9 @@
 //! Development-only font, IME and performance probes.
 
 use super::*;
-use crate::fonts::{DEFAULT_LINE_HEIGHT, MAX_FONT_SIZE, MIN_FONT_SIZE, build_terminal_font};
+use crate::fonts::{
+    DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT, MAX_FONT_SIZE, MIN_FONT_SIZE, build_terminal_font,
+};
 
 struct ProbeCase {
     label: &'static str,

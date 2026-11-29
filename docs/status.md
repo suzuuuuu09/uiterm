@@ -16,7 +16,7 @@
 
 - GPUIの製品起動経路は `src-gpui` の `uiterm`。端末描画・入力とPTY接続を移行した。結果は [GPUI製品移行](implementation/phase2-gpui.md) を参照。
 - Issue #10〜#13 の安定性修正は PR #18 で main にマージ済み（`8029326`）。検証範囲は [安定性修正](implementation/phase2-gpui.md#安定性修正issues-1013) を参照。
-- GPUIの[内部端末設定](implementation/phase2-gpui.md#内部端末設定)を移植した。この変更の検証は作業ブランチで実施。
+- GPUIの[内部端末設定](implementation/phase2-gpui.md#内部端末設定)を移植した。移植時の検証対象は `feat/gpui-terminal-settings` の実装（`78eebd7`）。
 - Tauri版は回帰検証と性能比較の基準。シェル、描画、内部設定、PTYのIUTF8暫定対応を実装済み。[Phase 2実装・検証レポート](implementation/phase2-terminal.md) を参照。
 - GPUI PoCはPR #4でマージ済み。アイドル負荷の調査記録はPR #5、ビルド・テスト用CIはPR #6、PoCの未使用コード整理はPR #7でマージ済み。PoCのソースと計測結果は移行前のコミットで参照できる。
 - Tauri版の統合修正 `5b5a6c4` の自動検証とmacOS隔離検証はローカルの報告。mainの実装・検証結果とは区別する。

@@ -10,7 +10,7 @@ use ghostty_vt::screen::Screen;
 use ghostty_vt::style::Underline;
 use gpui::{
     App, Bounds, Font, Hsla, Pixels, ShapedLine, SharedString, StrikethroughStyle, TextRun,
-    UnderlineStyle, Window, WindowTextSystem, fill, hsla, point, px, rgb, rgba, size,
+    TextSystem, UnderlineStyle, Window, WindowTextSystem, fill, hsla, point, px, rgb, rgba, size,
 };
 
 use crate::fonts::{FontPreset, FontSettings, build_configured_font};
@@ -33,8 +33,9 @@ impl RenderCacheMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct CacheConfigKey {
+    font_family: SharedString,
     preset: FontPreset,
     nerd_font_fallback: bool,
     font_size_bits: u32,
@@ -107,7 +108,7 @@ pub struct CellMetrics {
     pub row_height: Pixels,
 }
 
-pub fn measure_cell_metrics(ts: &WindowTextSystem, style: &RenderStyleConfig) -> CellMetrics {
+pub fn measure_cell_metrics(ts: &TextSystem, style: &RenderStyleConfig) -> CellMetrics {
     let font_id = ts.resolve_font(&style.fonts.regular);
     let font_size = px(style.settings.font_size);
     let cell_width = ts
@@ -313,6 +314,7 @@ impl RowShapeCache {
                 Screen::Alternate => 1,
             };
             let next_key = CacheConfigKey {
+                font_family: fonts.regular.family.clone(),
                 preset: style.settings.preset,
                 nerd_font_fallback: style.settings.nerd_font_fallback,
                 font_size_bits: style.settings.font_size.to_bits(),
@@ -579,7 +581,7 @@ impl RowShapeCache {
 
     fn update_config(&mut self, key: CacheConfigKey) -> bool {
         let rows = usize::from(key.rows);
-        if self.config == Some(key) && self.viewport_rows.len() == rows {
+        if self.config.as_ref() == Some(&key) && self.viewport_rows.len() == rows {
             return false;
         }
         self.by_row_id.clear();
@@ -1280,6 +1282,7 @@ mod tests {
     fn cache_eviction_bounds_memory_and_clears_on_config_change() {
         let mut cache = RowShapeCache::new(RenderCacheMode::DirtyRowCache);
         let mut key = CacheConfigKey {
+            font_family: "Menlo".into(),
             preset: FontPreset::Default,
             nerd_font_fallback: true,
             font_size_bits: 14.0_f32.to_bits(),
@@ -1290,7 +1293,7 @@ mod tests {
             active_screen: 0,
             colors_hash: 0,
         };
-        assert!(cache.update_config(key));
+        assert!(cache.update_config(key.clone()));
         for i in 0..320u64 {
             cache.by_row_id.insert(
                 RowId([i + 1, 0]),
@@ -1311,14 +1314,21 @@ mod tests {
         assert!(!cache.by_row_id.contains_key(&RowId([1, 0])));
         assert!(cache.by_row_id.contains_key(&RowId([320, 0])));
 
-        assert!(!cache.update_config(key));
+        assert!(!cache.update_config(key.clone()));
         assert_eq!(cache.by_row_id.len(), MAX_CACHED_ROWS);
 
         let row = cache.by_row_id[&RowId([320, 0])].row.clone();
         cache.viewport_rows[0] = Some(row.clone());
         cache.viewport_selections[0] = Some((0, 2));
+        key.font_family = "Helvetica".into();
+        assert!(cache.update_config(key.clone()));
+        assert!(cache.by_row_id.is_empty());
+        assert!(cache.viewport_rows[0].is_none());
+
+        cache.viewport_rows[0] = Some(row.clone());
+        cache.viewport_selections[0] = Some((0, 2));
         key.active_screen = 1;
-        assert!(cache.update_config(key));
+        assert!(cache.update_config(key.clone()));
         assert!(cache.by_row_id.is_empty());
         assert!(cache.viewport_rows[0].is_none());
         assert!(cache.viewport_selections[0].is_none());
