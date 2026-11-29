@@ -164,3 +164,89 @@ Apple M3、macOS 15.5、リリースビルド、Menlo 14px・`106x32`・行キ�
 - 日本語 IME・macSKK で複数文節の連続部分確定、変換中 `Esc` キャンセル、`Cmd+Tab` 往復後の状態維持、ワイド文字上の候補ウィンドウ追従を確認すること。
 - Neovim 等のマウストラッキング有効中にツールバーボタン操作で `(0, 0)` 誤クリックや選択破壊が起きないこと、小数セル幅・ズーム変更時の選択境界一致、ワイド文字カーソル幅・SGR 53（overline）表示を確認すること。
 - Linux（NixOS / Hyprland）・JIS 配列環境で `Ctrl+-`（Readline Undo 等）、ツールバーのズームと `Ctrl+Shift+Up/Down/Home` の PTY 転送、`Ctrl+@` / `Ctrl+:`、Linux フォールバックフォント、Fcitx5 変換を確認すること。
+
+## PR #20基準の最終回帰検証（2026-11-30）
+
+### 基準と自動検証
+
+基準はPR #20マージ後の `origin/main` `e2818167fd53a087792e7ad2dfcbd809ab1f8b13`。Apple M3、macOS 15.5（24F74）、固定版 `herdr-core` v0.1.22を使用した。HOME、XDG各ディレクトリ、runtime directory、herdr-core socketを一時領域に隔離した。GPUI・Tauriのビルド後にアプリ計測を逐次実行し、計測中に並列ビルドはしていない。
+
+- GPUI: `cargo fmt --check`、Clippy（`--all-targets -- -D warnings`）、`cargo test --locked`（バイナリ75件・統合33件成功、各1件ignored）、ignoredテスト2件の明示実行、リリースビルドが成功。隔離PTYでfish、Neovim、CodexのCLI互換テストも成功した。
+- `python3 scripts/bench-app.py self-test` 成功。Tauri比較用アプリは `pnpm tauri build --bundles app` で再ビルドした。
+- [GitHub Actions run 46279262139](https://github.com/suzuuuuu09/uiterm/actions/runs/46279262139) は `e281816` で成功。macOS・Linux Rust、TypeScript/Nix評価ジョブが完了した。
+- Cargoから既存依存 `block` と `proc-macro-error2` の将来互換性通知が出た。
+
+### GPUI製品内の性能
+
+リリース版、Menlo 14 px、106×32、履歴2,000行で既存 `--bench-window` シナリオを逐次実行した。入力・スクロール・Neovimは各3試行の中央値。比較対象は既存のGPUI製品版記録。
+
+| 指標 | 今回 | 既存記録 | 判断 |
+| --- | ---: | ---: | --- |
+| 入力遅延 p50 / p95（100入力） | 0.72 / 1.26 ms | 0.32 / 0.97 ms | +0.40 / +0.29 ms。増加は観測したが旧版との交互再測定でなく、退行確定には至らない |
+| 履歴スクロール間隔 p95（360フレーム） | 18.64 ms | 18.67 ms | ほぼ同じ |
+| 同スクロール描画準備 p95 | 1,893 µs | 1,651 µs | +242 µs。再現性未確認 |
+| Neovim Ctrl+D/U 60往復 | 2,266.96 ms | 2,466.88 ms | 約8.1%短縮 |
+| 同操作RTT p95 | 5.26 ms | 5.09 ms | +0.17 ms。再現性未確認 |
+| 5 MiBバースト完了 | 429.30 ms（有効2試行） | 435.08 ms | 試行数不足 |
+| 同バーストのフレーム間隔 p95 | 約25.00 ms（有効2試行） | 40.53 ms | 改善とは確定しない |
+
+バーストは4回中2回が約5,251 KiBを完了。1回は約1,158 KiB・6フレームで終了し完了を確認できず、別の1回は90秒超でも終了しなかったため診断プロセスを停止した。環境要因とは扱わず、計測経路または製品の不具合候補として残す。原因は未特定。
+
+### GPUI・Tauri・Ghostty比較
+
+既存 `scripts/bench-app.py` を使用。アイドルは起動後30秒の計測から最初の10秒を除き、残りの19〜20点を集計した。256 KiB/s連続出力は30秒。各条件1試行。GPUI・Tauriは専用coreとholderを含め、TauriはWebKit分のプロセス差分も集計した。既存Ghosttyプロセスも動作しており、負荷影響を排除できない。
+
+| アイドル時 | GPUI | Tauri | Ghostty |
+| --- | ---: | ---: | ---: |
+| CPU平均 | 0.484% | 0.016% | 0.265% |
+| RSS平均 | 86.15 MiB | 226.06 MiB | 98.67 MiB |
+| Footprint平均 | 66.20 MiB | 106.66 MiB | 取得不可 |
+
+| 256 KiB/s連続出力 | GPUI | Tauri | Ghostty |
+| --- | ---: | ---: | ---: |
+| CPU平均 | 5.04% | 今回未計測 | 4.67% |
+| RSS平均 / ピーク | 113.38 / 124.00 MiB | 今回未計測 | 129.34 / 131.06 MiB |
+| Footprint平均 / ピーク | 134.96 / 141.74 MiB | 今回未計測 | 取得不可 |
+
+GhosttyのFootprintは `login` 子プロセスを読めず不完全。Tauriでは106×32グリッドを設定・確認できず、同条件の連続出力も未計測のため、三者比較は未完了。参考までに旧Tauri記録は82×46で256 KiB/sを30秒流した条件でCPU 3.1〜3.4%、ピークFootprint 410.40〜422.61 MiB、ピークRSS 432.03〜441.06 MiB。条件が異なるため今回値との優劣には使わない。旧GPUI対Ghostty PoC値も製品版の合否には流用しない。
+
+| 起動・サイズ | GPUI | Tauri | Ghostty |
+| --- | ---: | ---: | ---: |
+| ウィンドウ可視まで（各1回） | 169.76 ms | 622.16 ms | 283 ms |
+| 実行ファイル | 6,478,944 B | 3,831,824 B | 45,165,232 B |
+| アプリバンドル論理サイズ | — | 3,833,876 B | 67,299,199 B |
+
+Ghosttyの起動値は `open` から可視までの別ラッパー計測で、他2つと完全には揃っていない。アプリ構成も異なる。GPUI実行ファイルは過去記録6,404,816 Bから74,128 B（約1.16%）増えた。
+
+### 判定とmacOS実機確認
+
+履歴スクロールp95は前回同等、Neovim総所要時間は短縮した。一方、入力遅延は前回より増え、バーストは4試行中2試行のみ有効で1試行がハングした。三者比較にも欠落があるため、性能退行がないとは判断できない。Tauri版を削除できる品質確認は未完了であり、Phase 2を未完了のまま維持する。手動確認結果は未取得で、推測で補っていない。
+
+macOS実機で次を確認する。
+
+- 日本語IME・macOS標準IMEで部分確定、Escapeキャンセル、Cmd+Tab復帰、候補位置。
+- Nerd Font、CJK、絵文字、結合文字、SGR色の字幅と表示。
+- 選択、コピー・貼り付け、ブラケット貼り付け、リサイズ後のPTY寸法（`stty size`）。
+- 2,000行スクロールバック、Neovimの日本語編集・Ctrl+D/U、マウストラッキング中のツールバー操作。
+- 連続出力中のCtrl+C・キー入力・リサイズの応答、フォーカス喪失・復帰後のIMEと入力状態。
+- 隔離PTYでのCodex CLI操作と終了。
+- 終了後に今回の専用socket・監視プロセス・core・holder・子プロセスだけが終了したこと。他インスタンスは停止しない。
+
+リポジトリルートから次で隔離起動する。実機確認後、`$qa_root` は確認用領域を指す。
+
+```sh
+qa_root=$(mktemp -d /private/tmp/uiterm-phase2-manual.XXXXXX)
+mkdir -p "$qa_root/home" "$qa_root/config" "$qa_root/cache" "$qa_root/data" "$qa_root/runtime"
+chmod 700 "$qa_root/runtime"
+env HOME="$qa_root/home" \
+  XDG_CONFIG_HOME="$qa_root/config" \
+  XDG_CACHE_HOME="$qa_root/cache" \
+  XDG_DATA_HOME="$qa_root/data" \
+  XDG_RUNTIME_DIR="$qa_root/runtime" \
+  ZDOTDIR="$qa_root/home" \
+  nix develop .#gpui --no-write-lock-file --command \
+  ./src-gpui/target/release/uiterm \
+  --font-preset menlo --font-size 14 --cols 106 --rows 32 --scrollback-lines 2000
+```
+
+詳しい手順は[GPUI PoCの実機検証](../poc/gpui-terminal.md#8-実機検証手順と起動コマンド)と[安定性修正後の追加項目](#追加の実機確認項目)を参照する。

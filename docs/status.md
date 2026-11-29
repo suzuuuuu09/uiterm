@@ -1,6 +1,6 @@
 # 開発状況
 
-2026-11-29時点。GPUIを正式採用した。[ADR-0010](adr/0010-evaluate-native-gpui-terminal.md) を参照。
+2026-11-30時点。GPUIを正式採用した。[ADR-0010](adr/0010-evaluate-native-gpui-terminal.md) を参照。
 
 | Phase                | 状態                                           |
 | -------------------- | ---------------------------------------------- |
@@ -25,4 +25,4 @@
 
 採用判断に使った性能測定、自動テスト、ユーザーのmacOS実機検証の範囲は [ADR-0010の採用根拠](adr/0010-evaluate-native-gpui-terminal.md#採用根拠) を参照。PoCで得た結果を製品版の合格条件には流用せず、製品移行後に回帰検証する。
 
-[単一端末の共通Action API](implementation/phase2-gpui.md#共通action-api)のローカル実装と検証結果を記録した。Phase 2の残りは製品版の実機回帰を確認する。NixOS / Hyprland実機検証、アイドル時CPUと表示同期通知、`grid` の上流対応は [ADR-0010の残課題](adr/0010-evaluate-native-gpui-terminal.md#consequences) で管理する。
+PR #20マージ後の `origin/main`（`e281816`）でRust検証・テスト・リリースビルドとGitHub Actionsが成功した。入力遅延の増加、バースト計測の不安定さ、三者の同条件比較不足、macOS実機操作が残るためPhase 2は未完了とする。[最終回帰検証](implementation/phase2-gpui.md#pr-20基準の最終回帰検証2026-11-30) を参照。NixOS / Hyprland実機検証、アイドル時CPUと表示同期通知、`grid` の上流対応は [ADR-0010の残課題](adr/0010-evaluate-native-gpui-terminal.md#consequences) で管理する。
