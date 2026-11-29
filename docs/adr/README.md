@@ -14,7 +14,7 @@
 | 0008 | [PTYのIUTF8暫定対応](0008-pty-iutf8-workaround.md)                         | Accepted   |
 | 0009 | [TypeScript辞書による国際化](0009-typescript-dictionary-i18n.md)           | Superseded |
 | 0010 | [GPUIとネイティブ端末描画の採用](0010-evaluate-native-gpui-terminal.md)    | Accepted   |
-| 0011 | [GPUI単一端末の共通Action API](0011-gpui-terminal-actions.md) | Accepted |
+| 0011 | [GPUI単一端末の共通Action API](0011-gpui-terminal-actions.md)              | Accepted   |
 
 ## 運用
 
