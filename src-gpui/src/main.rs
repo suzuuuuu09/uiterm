@@ -2172,7 +2172,7 @@ mod tests {
     }
 
     #[test]
-    fn internal_terminal_settings_use_defaults_and_tauri_bounds() {
+    fn internal_terminal_settings_use_defaults_and_clamp_values() {
         let defaults = CliConfig::parse(&["uiterm".into()]);
         assert_eq!(defaults.font.font_size, 14.0);
         assert_eq!(defaults.font.line_height, 1.25);

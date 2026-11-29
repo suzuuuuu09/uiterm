@@ -104,25 +104,6 @@
               wayland
             ]
           );
-          linuxDeps = pkgs.lib.optionals isLinux (
-            with pkgs;
-            [
-              webkitgtk_4_1
-              gtk3
-              libsoup_3
-              glib
-              cairo
-              pango
-              gdk-pixbuf
-              atk
-              librsvg
-              openssl
-              dbus
-              wayland
-              libxkbcommon
-              libayatana-appindicator
-            ]
-          );
         in
         {
           default = pkgs.mkShell {
@@ -132,21 +113,8 @@
                 pkgs.nodejs_24
                 pkgs.pnpm
               ]
-              ++ linuxDeps;
-
-            shellHook =
-              pkgs.lib.optionalString isLinux ''
-                export PKG_CONFIG_PATH="${pkgs.lib.makeSearchPath "lib/pkgconfig" linuxDeps}''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-                export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath linuxDeps}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-                export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
-                # Wayland / Hyprland: prefer native Wayland backend for GTK/WebKitGTK
-                export GDK_BACKEND="''${GDK_BACKEND:-wayland,x11}"
-              ''
-              + coreEnv;
-          };
-
-          gpui = pkgs.mkShell {
-            packages = rustPackages ++ gpuiLinuxDeps ++ pkgs.lib.optionals isLinux [ pkgs.zig_0_17 ];
+              ++ gpuiLinuxDeps
+              ++ pkgs.lib.optionals isLinux [ pkgs.zig_0_17 ];
             shellHook =
               coreEnv
               + pkgs.lib.optionalString isLinux ''

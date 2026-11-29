@@ -1,7 +1,6 @@
 //! OS-level shell resolution and temporary `herdr-core` `IUTF8` PTY initializer.
 //!
-//! Mirrors `src-tauri/src/os.rs` and `src-tauri/src/commands.rs` so the GPUI PoC
-//! inherits the exact same login-shell detection, XDG restoration, and `IUTF8`
+//! Preserves login-shell detection, XDG restoration, and the
 //! canonical-mode Japanese Backspace fix on isolated `herdr-core` v0.1.22 PTYs.
 
 use std::collections::HashMap;
