@@ -22,6 +22,10 @@ mod vt;
 #[path = "../src/settings.rs"]
 mod settings;
 
+mod support;
+
+use support::private_core_pid;
+
 use herdr::{HerdrGuard, HerdrOutputStream, HerdrStartOptions, SessionOutput};
 
 async fn recv_output(stream: &mut HerdrOutputStream) -> Option<SessionOutput> {
@@ -38,25 +42,6 @@ fn has_cmd(name: &str) -> bool {
         .arg(name)
         .output()
         .is_ok_and(|o| o.status.success())
-}
-
-fn private_core_pid(path: &std::path::Path) -> i32 {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
-
-    let mut socket = UnixStream::connect(path).unwrap();
-    socket
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    writeln!(
-        socket,
-        r#"{{"jsonrpc":"2.0","id":1,"method":"server.status","params":{{}}}}"#
-    )
-    .unwrap();
-    let mut reply = String::new();
-    BufReader::new(socket).read_line(&mut reply).unwrap();
-    let response: serde_json::Value = serde_json::from_str(&reply).unwrap();
-    i32::try_from(response["result"]["pid"].as_u64().unwrap()).unwrap()
 }
 
 #[test]
@@ -114,7 +99,7 @@ fn reconnect_replays_the_same_pty_after_core_crash() {
     collect_until(&mut stream, b"INITIAL_SCREEN");
 
     let socket = guard.socket_path().to_path_buf();
-    let core_pid = private_core_pid(&socket);
+    let core_pid = rt.block_on(private_core_pid(&socket));
     assert!(core_pid > 0);
     // The PID comes from the supervisor's private socket for this test instance.
     assert_eq!(unsafe { libc::kill(core_pid, libc::SIGKILL) }, 0);
@@ -135,7 +120,7 @@ fn reconnect_replays_the_same_pty_after_core_crash() {
     let (handle, mut stream) = guard
         .reattach(HerdrStartOptions::default())
         .expect("reattach after core recovery");
-    assert_ne!(private_core_pid(&socket), core_pid);
+    assert_ne!(rt.block_on(private_core_pid(&socket)), core_pid);
     collect_until(&mut stream, b"INITIAL_SCREEN");
     handle
         .try_send_user(b"same command\n".to_vec())
