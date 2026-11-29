@@ -20,7 +20,8 @@ use tokio::sync::mpsc;
 
 use crate::{
     os,
-    vt::{MAX_SCROLLBACK_LINES, valid_grid},
+    settings::{DEFAULT_SCROLLBACK_LINES, MAX_SCROLLBACK_LINES},
+    vt::valid_grid,
 };
 
 #[path = "../../native/herdr/process.rs"]
@@ -302,7 +303,7 @@ impl Default for HerdrStartOptions {
             env,
             cols: 106,
             rows: 32,
-            history_lines: 2000,
+            history_lines: DEFAULT_SCROLLBACK_LINES,
             wrap_iutf8: true,
         }
     }

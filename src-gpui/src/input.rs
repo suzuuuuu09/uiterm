@@ -428,7 +428,15 @@ mod tests {
 
     #[test]
     fn modified_punctuation_uses_the_layout_symbol_on_the_wire() {
-        let mut vt = crate::vt::VtTerminal::new(80, 24, 0).unwrap();
+        let mut vt = crate::vt::VtTerminal::new(
+            80,
+            24,
+            crate::settings::VtSettings {
+                scrollback_lines: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         for (symbol, expected) in [
             ("@", b"\0".as_slice()),
             (":", b"\x1b[58;5u".as_slice()),
@@ -517,7 +525,15 @@ mod tests {
             (false, [b"\x1b@".as_slice(), b"\x1b:".as_slice()]),
             (true, [b"\x1b[64;3u".as_slice(), b"\x1b[58;3u".as_slice()]),
         ] {
-            let mut vt = crate::vt::VtTerminal::new(80, 24, 0).unwrap();
+            let mut vt = crate::vt::VtTerminal::new(
+                80,
+                24,
+                crate::settings::VtSettings {
+                    scrollback_lines: 0,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
             if kitty {
                 vt.feed(b"\x1b[>5u");
             }

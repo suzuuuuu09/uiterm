@@ -30,16 +30,9 @@ use ghostty_vt::terminal::{
     Scrollbar, Terminal,
 };
 
-pub const DEFAULT_SCROLLBACK_LINES: usize = 2000;
-pub const DEFAULT_SCROLLBACK_MAX_BYTES: usize = 10 * 1024 * 1024;
-pub const DEFAULT_BG_U32: u32 = 0x09090b;
-pub const DEFAULT_FG_U32: u32 = 0xf4f4f5;
-pub const DEFAULT_CURSOR_U32: u32 = 0xe4e4e7;
-
-const DEFAULT_PALETTE_HEX: [u32; 16] = [
-    0x18181b, 0xef4444, 0x22c55e, 0xeab308, 0x3b82f6, 0xc084fc, 0x06b6d4, 0xe4e4e7, 0x52525b,
-    0xf87171, 0x4ade80, 0xfacc15, 0x60a5fa, 0xd8b4fe, 0x22d3ee, 0xffffff,
-];
+use crate::settings::{
+    DEFAULT_SCROLLBACK_MAX_BYTES, MAX_SCROLLBACK_LINES, TerminalTheme, VtSettings,
+};
 
 fn rgb_from_u32(hex: u32) -> RgbColor {
     RgbColor {
@@ -47,6 +40,14 @@ fn rgb_from_u32(hex: u32) -> RgbColor {
         g: ((hex >> 8) & 0xff) as u8,
         b: (hex & 0xff) as u8,
     }
+}
+
+fn theme_palette(theme: &TerminalTheme) -> Palette {
+    let mut palette = Palette::default();
+    for (i, &hex) in theme.ansi.iter().enumerate() {
+        palette.set(PaletteIndex(i as u8), rgb_from_u32(hex));
+    }
+    palette
 }
 
 pub fn rgb_to_u32(c: RgbColor) -> u32 {
@@ -91,7 +92,7 @@ pub struct ScreenColorsSnapshot {
 }
 
 impl ScreenColorsSnapshot {
-    pub fn from_snapshot(snap: &Snapshot<'_>) -> Self {
+    fn from_snapshot(snap: &Snapshot<'_>, theme: &TerminalTheme) -> Self {
         match snap.colors() {
             Ok(c) => {
                 let fg_u32 = rgb_to_u32(c.foreground);
@@ -111,11 +112,11 @@ impl ScreenColorsSnapshot {
                 }
             }
             Err(_) => {
-                let palette = Palette::default().0;
+                let palette = theme_palette(theme).0;
                 Self {
-                    fg_u32: DEFAULT_FG_U32,
-                    bg_u32: DEFAULT_BG_U32,
-                    cursor_u32: Some(DEFAULT_CURSOR_U32),
+                    fg_u32: theme.foreground,
+                    bg_u32: theme.background,
+                    cursor_u32: Some(theme.cursor),
                     palette,
                     hash: 0,
                 }
@@ -134,6 +135,7 @@ pub struct RenderFrameMeta {
     pub colors: ScreenColorsSnapshot,
     pub scrollbar: Option<Scrollbar>,
     pub selection_generation: u64,
+    pub selection_rgba: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -302,7 +304,6 @@ impl Osc133Normalizer {
 }
 
 pub const MAX_GRID_DIMENSION: u16 = 1000;
-pub const MAX_SCROLLBACK_LINES: usize = 50_000;
 
 pub fn valid_grid(cols: u16, rows: u16) -> bool {
     (1..=MAX_GRID_DIMENSION).contains(&cols) && (1..=MAX_GRID_DIMENSION).contains(&rows)
@@ -327,27 +328,24 @@ pub struct VtTerminal {
     cols: u16,
     rows: u16,
     cell_pixel_size: Option<(u32, u32)>,
-    pub mac_option_as_alt: bool,
+    settings: VtSettings,
     pub sync_hold_since: Option<Instant>,
 }
 
 impl VtTerminal {
-    pub fn new(cols: u16, rows: u16, scrollback_lines: usize) -> Result<Self, String> {
+    pub fn new(cols: u16, rows: u16, settings: VtSettings) -> Result<Self, String> {
         let mut terminal = Terminal::new(TerminalOptions {
             cols: cols.clamp(1, MAX_GRID_DIMENSION),
             rows: rows.clamp(1, MAX_GRID_DIMENSION),
             max_scrollback: DEFAULT_SCROLLBACK_MAX_BYTES,
         })
         .map_err(|e| format!("ghostty_vt::Terminal::new: {e}"))?;
-        let _ = terminal.set_scrollback_max_lines(Some(scrollback_lines.min(MAX_SCROLLBACK_LINES)));
-        let _ = terminal.set_default_bg_color(Some(rgb_from_u32(DEFAULT_BG_U32)));
-        let _ = terminal.set_default_fg_color(Some(rgb_from_u32(DEFAULT_FG_U32)));
-        let _ = terminal.set_default_cursor_color(Some(rgb_from_u32(DEFAULT_CURSOR_U32)));
-        let mut palette = Palette::default();
-        for (i, &hex) in DEFAULT_PALETTE_HEX.iter().enumerate() {
-            palette.set(PaletteIndex(i as u8), rgb_from_u32(hex));
-        }
-        let _ = terminal.set_default_color_palette(Some(palette));
+        let _ = terminal
+            .set_scrollback_max_lines(Some(settings.scrollback_lines.min(MAX_SCROLLBACK_LINES)));
+        let _ = terminal.set_default_bg_color(Some(rgb_from_u32(settings.theme.background)));
+        let _ = terminal.set_default_fg_color(Some(rgb_from_u32(settings.theme.foreground)));
+        let _ = terminal.set_default_cursor_color(Some(rgb_from_u32(settings.theme.cursor)));
+        let _ = terminal.set_default_color_palette(Some(theme_palette(&settings.theme)));
         terminal.set_color_scheme(Some(ColorScheme::Dark));
 
         let render_state = RenderState::new().map_err(|e| format!("RenderState::new: {e}"))?;
@@ -385,9 +383,13 @@ impl VtTerminal {
             cols: cols.clamp(1, MAX_GRID_DIMENSION),
             rows: rows.clamp(1, MAX_GRID_DIMENSION),
             cell_pixel_size: None,
-            mac_option_as_alt: true,
+            settings,
             sync_hold_since: None,
         })
+    }
+
+    pub fn mac_option_as_meta(&self) -> bool {
+        self.settings.mac_option_as_meta
     }
 
     pub fn cols(&self) -> u16 {
@@ -448,7 +450,9 @@ impl VtTerminal {
         let mut out = VtFeedEvents::default();
         for ev in self.terminal.events() {
             match ev {
-                Event::PtyWrite(reply) => out.pty_writes.push(reply),
+                Event::PtyWrite(reply) if !self.settings.suppress_auto_replies => {
+                    out.pty_writes.push(reply);
+                }
                 Event::TitleChanged(title) => out.title_changed = Some(title),
                 Event::Bell => out.bell = true,
                 Event::RenderHold(held) => {
@@ -538,7 +542,7 @@ impl VtTerminal {
     ) -> Vec<u8> {
         self.key_encoder.set_options_from_terminal(&self.terminal);
         self.key_encoder
-            .set_macos_option_as_alt(if self.mac_option_as_alt {
+            .set_macos_option_as_alt(if self.mac_option_as_meta() {
                 OptionAsAlt::True
             } else {
                 OptionAsAlt::False
@@ -747,8 +751,10 @@ impl VtTerminal {
         let cols = snap.cols().unwrap_or(self.cols);
         let rows = snap.rows().unwrap_or(self.rows);
         let dirty = snap.dirty().unwrap_or(Dirty::Full);
-        let cursor = read_cursor(&snap, &self.terminal);
-        let colors = ScreenColorsSnapshot::from_snapshot(&snap);
+        let mut cursor = read_cursor(&snap, &self.terminal);
+        cursor.blinking = self.settings.cursor_blink.unwrap_or(cursor.blinking);
+        cursor.visual_style = self.settings.cursor_style.unwrap_or(cursor.visual_style);
+        let colors = ScreenColorsSnapshot::from_snapshot(&snap, &self.settings.theme);
         let meta = RenderFrameMeta {
             cols,
             rows,
@@ -758,6 +764,7 @@ impl VtTerminal {
             colors,
             scrollbar,
             selection_generation: self.selection_generation,
+            selection_rgba: self.settings.theme.selection_rgba,
         };
         f(&meta, &snap, &mut self.row_iter, &mut self.cell_iter)?;
         let _ = snap.clean();
@@ -972,7 +979,7 @@ pub fn run_headless_vt_benchmark() {
         total_bytes as f64 / 1024.0
     );
 
-    if let Ok(mut w) = VtTerminal::new(120, 40, DEFAULT_SCROLLBACK_LINES) {
+    if let Ok(mut w) = VtTerminal::new(120, 40, VtSettings::default()) {
         w.feed_raw(&chunks[0]);
     }
 
@@ -980,7 +987,7 @@ pub fn run_headless_vt_benchmark() {
         let rss0 = current_rss_mib();
         let t_create = Instant::now();
         let mut terms: Vec<VtTerminal> = (0..count)
-            .map(|_| VtTerminal::new(120, 40, DEFAULT_SCROLLBACK_LINES).expect("vt new"))
+            .map(|_| VtTerminal::new(120, 40, VtSettings::default()).expect("vt new"))
             .collect();
         let create_ms = t_create.elapsed().as_secs_f64() * 1000.0;
         let rss_idle = current_rss_mib();
@@ -1043,6 +1050,80 @@ mod tests {
     use super::*;
 
     #[test]
+    fn configured_theme_and_history_reach_libghostty() {
+        let mut settings = VtSettings {
+            scrollback_lines: 100,
+            ..VtSettings::default()
+        };
+        settings.theme.foreground = 0x123456;
+        settings.theme.ansi[1] = 0x654321;
+        settings.theme.selection_rgba = 0x12345678;
+        let mut vt = VtTerminal::new(80, 24, settings).unwrap();
+
+        assert_eq!(vt.terminal.scrollback_max_lines().unwrap(), Some(100));
+        vt.render_update(|meta, _, _, _| {
+            assert_eq!(meta.colors.fg_u32, 0x123456);
+            assert_eq!(rgb_to_u32(meta.colors.palette[1]), 0x654321);
+            assert_eq!(meta.selection_rgba, 0x12345678);
+            Ok(())
+        })
+        .unwrap();
+
+        let replies = vt.feed(b"\x1b]10;?\x07").pty_writes;
+        assert!(
+            replies
+                .iter()
+                .any(|bytes| { String::from_utf8_lossy(bytes).contains("rgb:1212/3434/5656") }),
+            "{replies:?}"
+        );
+    }
+
+    #[test]
+    fn cursor_preferences_override_vt_style_and_blink_but_preserve_visibility() {
+        let command = b"\x1b[3 q";
+        let mut auto = VtTerminal::new(80, 24, VtSettings::default()).unwrap();
+        auto.feed(command);
+        let cursor = auto.snapshot().unwrap().cursor;
+        assert_eq!(cursor.visual_style, CursorVisualStyle::Underline);
+        assert!(cursor.blinking);
+
+        let mut forced = VtTerminal::new(
+            80,
+            24,
+            VtSettings {
+                cursor_style: Some(CursorVisualStyle::Bar),
+                cursor_blink: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        forced.feed(command);
+        let cursor = forced.snapshot().unwrap().cursor;
+        assert_eq!(cursor.visual_style, CursorVisualStyle::Bar);
+        assert!(!cursor.blinking);
+        assert!(cursor.visible);
+
+        forced.feed(b"\x1b[?25l");
+        assert!(!forced.snapshot().unwrap().cursor.visible);
+    }
+
+    #[test]
+    fn suppressing_vt_replies_keeps_processing_output() {
+        let mut vt = VtTerminal::new(
+            80,
+            24,
+            VtSettings {
+                suppress_auto_replies: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let events = vt.feed(b"\x1b[6n\x1b]2;configured\x07");
+        assert!(events.pty_writes.is_empty());
+        assert_eq!(events.title_changed.as_deref(), Some("configured"));
+    }
+
+    #[test]
     fn terminal_grid_stays_within_protocol_limits() {
         let max = MAX_GRID_DIMENSION;
         for (dimension, valid) in [(0, false), (1, true), (max, true), (max + 1, false)] {
@@ -1050,7 +1131,7 @@ mod tests {
             assert_eq!(valid_grid(1, dimension), valid);
         }
 
-        let mut vt = VtTerminal::new(max + 1, 0, DEFAULT_SCROLLBACK_LINES).unwrap();
+        let mut vt = VtTerminal::new(max + 1, 0, VtSettings::default()).unwrap();
         assert_eq!((vt.cols(), vt.rows()), (max, 1));
         vt.resize(0, max + 1, 8, 16).unwrap();
         assert_eq!((vt.cols(), vt.rows()), (1, max));
@@ -1058,7 +1139,7 @@ mod tests {
 
     #[test]
     fn mouse_report_column_matches_a_fractional_render_grid() {
-        let mut vt = VtTerminal::new(106, 32, DEFAULT_SCROLLBACK_LINES).unwrap();
+        let mut vt = VtTerminal::new(106, 32, VtSettings::default()).unwrap();
         vt.feed(b"\x1b[?1000h\x1b[?1006h");
         let size = MouseEncoderSize {
             screen_width: 848,
@@ -1085,7 +1166,7 @@ mod tests {
 
     #[test]
     fn synchronized_hold_timeout_tracks_the_new_hold() {
-        let mut vt = VtTerminal::new(40, 4, DEFAULT_SCROLLBACK_LINES).unwrap();
+        let mut vt = VtTerminal::new(40, 4, VtSettings::default()).unwrap();
         let timeout = Duration::from_secs(10);
         vt.feed(b"\x1b[?2026h");
         assert!(vt.sync_hold_remaining(timeout).is_some());
@@ -1102,7 +1183,7 @@ mod tests {
 
     #[test]
     fn preserves_faint_and_concealed_backgrounds_and_separates_auto_replies() {
-        let mut vt = VtTerminal::new(80, 24, DEFAULT_SCROLLBACK_LINES).expect("vt");
+        let mut vt = VtTerminal::new(80, 24, VtSettings::default()).expect("vt");
         let events = vt.feed(
             b"\x1b[48;2;64;96;144m\x1b[2KNormal \x1b[2mDIM \x1b[22mnormal \x1b[8mhidden\x1b[28m\x1b[0m\x1b[c",
         );
@@ -1123,7 +1204,7 @@ mod tests {
 
     #[test]
     fn verifies_inverse_color_behavior_and_bracketed_paste_sanitization() {
-        let mut vt = VtTerminal::new(80, 24, DEFAULT_SCROLLBACK_LINES).expect("vt");
+        let mut vt = VtTerminal::new(80, 24, VtSettings::default()).expect("vt");
         vt.feed(b"\x1b[38;2;200;10;10m\x1b[48;2;10;200;10m\x1b[7mX\x1b[0m");
         let snap = vt.snapshot().expect("snapshot");
         let x_cell = snap.lines[0].iter().find(|c| c.text == "X").expect("X");
@@ -1150,7 +1231,7 @@ mod tests {
 
     #[test]
     fn dirty_tracking_and_row_id_behave_consistently_across_partial_scroll_and_selection() {
-        let mut vt = VtTerminal::new(40, 6, DEFAULT_SCROLLBACK_LINES).expect("vt");
+        let mut vt = VtTerminal::new(40, 6, VtSettings::default()).expect("vt");
         vt.feed(b"L0\r\nL1\r\nL2\r\nL3\r\nL4\r\nL5");
         vt.render_update(|meta, _snap, _ri, _ci| {
             assert_eq!(meta.dirty, Dirty::Full);
@@ -1268,7 +1349,15 @@ mod tests {
     #[test]
     fn fractional_cell_drag_matches_the_same_selection_on_an_integral_grid() {
         fn selected(cell_width: f32) -> String {
-            let mut vt = VtTerminal::new(80, 24, 0).unwrap();
+            let mut vt = VtTerminal::new(
+                80,
+                24,
+                VtSettings {
+                    scrollback_lines: 0,
+                    ..VtSettings::default()
+                },
+            )
+            .unwrap();
             vt.feed(b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
             let width = f64::from(cell_width);
             vt.selection_press(48, 0, 48.25 * width, 8.0, cell_width);
@@ -1282,7 +1371,15 @@ mod tests {
 
     #[test]
     fn size_queries_follow_cell_resize_without_changing_the_grid() {
-        let mut vt = VtTerminal::new(106, 32, 0).unwrap();
+        let mut vt = VtTerminal::new(
+            106,
+            32,
+            VtSettings {
+                scrollback_lines: 0,
+                ..VtSettings::default()
+            },
+        )
+        .unwrap();
         assert_eq!(vt.cell_pixel_size(), None);
         assert!(vt.feed_raw(b"\x1b[16t").is_empty());
 
@@ -1301,7 +1398,15 @@ mod tests {
 
     #[test]
     fn wide_cursor_uses_the_same_two_cells_on_the_lead_and_tail() {
-        let mut vt = VtTerminal::new(80, 24, 0).unwrap();
+        let mut vt = VtTerminal::new(
+            80,
+            24,
+            VtSettings {
+                scrollback_lines: 0,
+                ..VtSettings::default()
+            },
+        )
+        .unwrap();
         vt.feed("A界B".as_bytes());
         for column in [2, 3] {
             vt.feed(format!("\x1b[1;{column}H").as_bytes());
@@ -1314,7 +1419,7 @@ mod tests {
 
     #[test]
     fn key_and_mouse_encoders_produce_valid_vt_sequences() {
-        let mut vt = VtTerminal::new(80, 24, DEFAULT_SCROLLBACK_LINES).expect("vt");
+        let mut vt = VtTerminal::new(80, 24, VtSettings::default()).expect("vt");
         assert_eq!(vt.encode_key(Key::C, Mods::CTRL, None, Some('c')), b"\x03");
         assert_eq!(vt.encode_key(Key::D, Mods::CTRL, None, Some('d')), b"\x04");
         assert_eq!(vt.encode_key(Key::B, Mods::ALT, None, Some('b')), b"\x1bb");
