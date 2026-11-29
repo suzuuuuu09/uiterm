@@ -110,6 +110,7 @@ pub(super) struct GpuiPocView {
     preset: FontPreset,
     nerd_font_fallback: bool,
     font_size: f32,
+    initial_font_size: f32,
     ime: ImeBuffer,
     last_ime_bounds: Option<Bounds<Pixels>>,
     last_ime_line: Option<ShapedLine>,
@@ -165,6 +166,7 @@ impl GpuiPocView {
             preset: cfg.font.preset,
             nerd_font_fallback: cfg.font.nerd_font_fallback,
             font_size: cfg.font.font_size,
+            initial_font_size: cfg.font.font_size,
             ime: ImeBuffer::new(),
             last_ime_bounds: None,
             last_ime_line: None,
@@ -398,7 +400,7 @@ impl GpuiPocView {
     }
 
     fn on_zoom_reset(&mut self, _: &FontZoomReset, _window: &mut Window, cx: &mut Context<Self>) {
-        self.font_size = DEFAULT_FONT_SIZE;
+        self.font_size = self.initial_font_size;
         cx.notify();
     }
 
