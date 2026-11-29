@@ -318,6 +318,19 @@ pub struct HerdrHandle {
 }
 
 impl HerdrHandle {
+    #[cfg(test)]
+    pub fn test_writer() -> (Self, mpsc::Receiver<Vec<Frame>>) {
+        let (writer_tx, rx) = mpsc::channel(16);
+        (
+            Self {
+                attach_channel: 1,
+                automatic_input_supported: true,
+                writer_tx,
+            },
+            rx,
+        )
+    }
+
     pub fn try_send_user(&self, bytes: Vec<u8>) -> Result<(), String> {
         if self.attach_channel == 0 || bytes.is_empty() {
             return Ok(());

@@ -18,7 +18,7 @@ GPUI製品版はRust内で描画・入力を処理し、herdr-coreとはUnixソ�
 - 外部データは実行時検証する。現行Tauri版でRust所有DTOを変更する間はts-rs生成物と合わせる。
 - GUI操作は共通Actionを通し、端末出力は状態ストアに流さない。
 
-GUI・CLI・設定から使う共通Action APIのRustへの移植は次の工程で行う。
+GPUI版の単一端末ではツールバーと既定キーが型付きの内部Action APIを共有する。公開CLI・設定ランタイム・動的登録の契約はPhase 4で扱う。[ADR-0011](adr/0011-gpui-terminal-actions.md) を参照。
 
 ## 詳細仕様と実装
 
