@@ -124,6 +124,15 @@ fn take_shutdowns(state: &ShutdownState) -> Vec<gpui::Task<()>> {
     std::mem::take(&mut *state.tasks.borrow_mut())
 }
 
+fn record_quit_signal(
+    signal: libc::c_int,
+    exit_signal: &Cell<Option<libc::c_int>>,
+    shutdown_state: &ShutdownState,
+) -> bool {
+    exit_signal.set(Some(signal));
+    !shutdown_state.quitting.replace(true)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RunMode {
     LiveTerminal,
@@ -532,7 +541,10 @@ impl LiveTerminalView {
             let _ = ready_rx.await;
             let _ = this.update(cx, |view, cx| {
                 view.startup_task = None;
-                let result = cx.background_executor().block(view.startup_worker.take().unwrap());
+                let Some(worker) = view.startup_worker.take() else {
+                    return;
+                };
+                let result = cx.background_executor().block(worker);
                 match result {
                     Ok((guard, handle, stream)) => {
                         view.herdr_guard = Some(guard);
@@ -2109,21 +2121,37 @@ fn main() {
                 }
             })
             .detach();
-            let signal_shutdowns = shutdown_state.clone();
-            cx.spawn(async move |cx| {
-                if let Ok(signal) = quit_signal.await
-                    && !signal_shutdowns.quitting.replace(true)
-                {
-                    exit_signal.set(Some(signal));
-                    let tasks = cx.update(|cx| {
-                        begin_shutdowns(cx, &signal_shutdowns);
-                        take_shutdowns(&signal_shutdowns)
-                    });
-                    let Ok(tasks) = tasks else { return };
+            let quit_shutdowns = shutdown_state.clone();
+            cx.on_app_quit(move |cx| {
+                if !quit_shutdowns.quitting.replace(true) {
+                    begin_shutdowns(cx, &quit_shutdowns);
+                }
+                let tasks = take_shutdowns(&quit_shutdowns);
+                // GPUI gives quit futures only 100ms, so finish cleanup before returning one.
+                cx.background_executor().block(async move {
                     for task in tasks {
                         task.await;
                     }
-                    let _ = cx.update(|cx| cx.quit());
+                });
+                std::future::ready(())
+            })
+            .detach();
+            let signal_shutdowns = shutdown_state.clone();
+            cx.spawn(async move |cx| {
+                if let Ok(signal) = quit_signal.await {
+                    let should_shutdown =
+                        record_quit_signal(signal, &exit_signal, &signal_shutdowns);
+                    if should_shutdown {
+                        let tasks = cx.update(|cx| {
+                            begin_shutdowns(cx, &signal_shutdowns);
+                            take_shutdowns(&signal_shutdowns)
+                        });
+                        let Ok(tasks) = tasks else { return };
+                        for task in tasks {
+                            task.await;
+                        }
+                        let _ = cx.update(|cx| cx.quit());
+                    }
                 }
             })
             .detach();
@@ -2209,6 +2237,20 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signal_received_during_an_existing_shutdown_keeps_its_exit_status() {
+        let shutdown_state = ShutdownState::default();
+        shutdown_state.quitting.set(true);
+        let exit_signal = Cell::new(None);
+
+        assert!(!record_quit_signal(
+            libc::SIGTERM,
+            &exit_signal,
+            &shutdown_state,
+        ));
+        assert_eq!(exit_signal.get(), Some(libc::SIGTERM));
+    }
 
     #[test]
     fn signal_watcher_delivers_sigterm_and_sigint_in_an_isolated_process() {

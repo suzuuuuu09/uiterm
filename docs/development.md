@@ -63,7 +63,7 @@ nix develop --command python3 scripts/bench-app.py measure \
 
 ### macOSでの終了回帰テスト
 
-ログイン中のmacOS GUIセッションで実行する。実行元のアプリにはアクセシビリティ権限と、System Eventsのオートメーションを許可する。テストは隔離したHOMEとXDGで製品版を起動し、対象PIDのウィンドウの閉じるボタンを押す。起動中の試験ではFIFOでherdr-coreのバージョン確認を止め、閉じる操作が完了した後もそのPIDが生存していることを確認してから起動を再開する。PTY稼働中と起動中の両方で、起動元のシェルが終了コード0を受け取り、本体・supervisor・PTY・専用serve coreが終了することを確認する。
+ログイン中のmacOS GUIセッションで実行する。実行元のアプリにはアクセシビリティ権限と、System Eventsのオートメーションを許可する。テストは隔離したHOMEとXDGで製品版を起動し、対象PIDのウィンドウの閉じるボタンを押す。起動中の試験ではFIFOでherdr-coreのバージョン確認を止め、閉じる操作が完了した後もそのPIDが生存していることを確認してから起動を再開する。PTY稼働中と起動中の閉じる操作、および起動中のmacOSアプリ終了要求は、起動元のシェルが終了コード0を受け取り、本体・supervisor・PTY・専用serve coreが終了することを確認する。閉じる操作による停止待ち中にSIGTERMを送る試験では、終了コード143を確認する。
 
 ```sh
 nix develop --command python3 scripts/test-macos-shutdown.py ./src-gpui/target/release/uiterm
