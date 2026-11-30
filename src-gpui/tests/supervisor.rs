@@ -111,7 +111,39 @@ async fn crash_and_wait_for_replacement(socket: &Path, pid: i32, terminal: &Valu
 
 #[tokio::test]
 async fn supervisor_starts_with_sigchld_blocked_by_parent() {
+    let directory = TestDirectory::create();
+    let wrapper = directory.0.join("delayed-core");
+    // Close stdout before delaying exit so the pipe cannot wake the reaper at exit.
+    std::fs::write(
+        &wrapper,
+        r#"#!/usr/bin/env python3
+import os
+import signal
+import subprocess
+import sys
+import time
+
+core = os.environ["UITERM_TEST_REAL_CORE"]
+if sys.argv[1:] == ["--version"]:
+    if signal.SIGCHLD in signal.pthread_sigmask(signal.SIG_BLOCK, []):
+        sys.exit("SIGCHLD is blocked on the version-check child")
+    subprocess.run([core, "--version"], check=True)
+    os.close(1)
+    time.sleep(0.25)
+else:
+    os.execv(core, [core, *sys.argv[1:]])
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+
     let mut command = supervisor();
+    command
+        .env(
+            "UITERM_TEST_REAL_CORE",
+            std::env::var_os("HERDR_CORE_BIN").unwrap(),
+        )
+        .env("HERDR_CORE_BIN", &wrapper);
     // Reproduce a supervisor launched on a GPUI background thread with SIGCHLD blocked.
     unsafe {
         command.pre_exec(|| {
@@ -126,14 +158,15 @@ async fn supervisor_starts_with_sigchld_blocked_by_parent() {
         });
     }
     let mut child = command.spawn().unwrap();
-    let startup = timeout(Duration::from_secs(3), ready_socket(&mut child)).await;
+    let startup = timeout(Duration::from_secs(3), ready(&mut child)).await;
     drop(child.stdin.take());
-    assert!(
-        wait_for_exit(&mut child, Duration::from_secs(16))
-            .await
-            .success()
-    );
-    let socket = startup.expect("supervisor should start before the version-check timeout");
+    let status = wait_for_exit(&mut child, Duration::from_secs(16)).await;
+    let reply = startup.expect("supervisor should start before the version-check timeout");
+    let (socket, _session): (PathBuf, String) = serde_json::from_value(reply["Ok"].clone())
+        .unwrap_or_else(|_| {
+            panic!("supervisor should report a socket with SIGCHLD unblocked: {reply}")
+        });
+    assert!(status.success());
     assert!(!socket.parent().unwrap().exists());
 }
 

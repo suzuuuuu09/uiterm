@@ -98,6 +98,8 @@ Phase 2 は未完了と判定する。ユーザーが報告した終了不具合
 
 ## PTY起動遅延の修正
 
+上の未完了判定は当時の `main` に対するもの。修正後の macOS 計測では5秒級の遅延は再現しなかった。Phase 2 は、実 IME の手入力や Linux / Wayland 実機での検証が残っているため、引き続き未完了とする。
+
 ### 原因
 
 macOS では、GPUI のバックグラウンド処理が GCD のグローバルキューで動く。修正前の試行では、そこから起動した専用 supervisor が `SIGCHLD` をブロックしたシグナルマスクを引き継ぐ場合があった。supervisor の Tokio ランタイムも同じマスクを継承する。Tokio は子プロセスの終了を待つタスクを `SIGCHLD` で起こすため、`herdr-core --version` が終了しても待機中のタスクが起きず、5秒のタイマーで再評価されたときに終了を回収した。その後で `herdr-core serve` が起動し、ソケットが作られた。5秒の待ちの間は `serve` が存在せず、core 内のロック取得、ソケット接続のリトライ、クラッシュ後の復旧バックオフにはまだ入っていなかった。
@@ -126,7 +128,7 @@ supervisor のエントリーポイントで、Tokio ランタイムの生成前
 
 ### 回帰テスト
 
-`supervisor_starts_with_sigchld_blocked_by_parent` は子プロセスの実行直前に `SIGCHLD` をブロックし、製品の supervisor を起動する。専用ソケットの準備通知を3秒以内に受け取り、GUI の寿命を表すパイプを閉じると supervisor が正常終了し、専用ディレクトリが消えることを検証する。修正前は準備通知の期限を超過して失敗した。
+`supervisor_starts_with_sigchld_blocked_by_parent` は子プロセスの実行直前に `SIGCHLD` をブロックし、製品の supervisor を起動する。テスト用ラッパーは版確認プロセスのシグナルマスクを直接読み、`SIGCHLD` がブロックされていれば失敗する。解除されていれば実 core の版情報を出して stdout を閉じ、250 ms 待ってから終了する。他の呼び出しは実 core に委譲する。専用ソケットの準備通知を3秒以内に受け取り、GUI の寿命を表すパイプを閉じると supervisor が正常終了し、専用ディレクトリが消えることを検証する。macOS では修正前のバイナリに差し替えた3回すべてで版確認に失敗し、修正後のバイナリではテストが通過した。
 
 ```sh
 nix develop --command cargo test --locked --manifest-path src-gpui/Cargo.toml \
@@ -135,7 +137,7 @@ nix develop --command cargo test --locked --manifest-path src-gpui/Cargo.toml \
 
 ### 同条件での起動比較
 
-修正前は `9b0ab01`（製品コードは `cd941e4` と同じ）、修正後は本修正を適用した作業ブランチ。上記と同じ macOS 環境と herdr-core v0.1.22 で、計測ログを埋め込んでいない両リリース版を各24回、直列に実行した。毎回 HOME、XDG、TMPDIR を隔離し、専用 core を起動した。ウィンドウの指定は80列×30行、Menlo 14、履歴2,000行。PTY では `/bin/sh -c 'echo "$$" > "$1"; exec /bin/sleep 60' sh <マーカーファイル>` を実行した。
+修正前は `9b0ab01`（製品コードは `cd941e4` と同じ）、修正後の製品コードは `dc0f9055a4e4024bd07288fd534c082e681b1cc7` と同じ。上記と同じ macOS 環境と herdr-core v0.1.22 で、計測ログを埋め込んでいない両リリース版を各24回、直列に実行した。毎回 HOME、XDG、TMPDIR を隔離し、専用 core を起動した。ウィンドウの指定は80列×30行、Menlo 14、履歴2,000行。PTY では `/bin/sh -c 'echo "$$" > "$1"; exec /bin/sleep 60' sh <マーカーファイル>` を実行した。
 
 起動直前の monotonic 時刻を基準に、`scripts/bench-app.py` のウィンドウ検出と専用ソケット一覧、およびシェルのマーカーファイルを約20 ms間隔で確認した。試行前から存在するソケットは差分から除外した。同じポーリングを修正前後で使い、可視・ソケット・マーカーは観測時刻として扱った。試行後は対象 PID の閉じるボタンを押し、終了コードと専用ソケットの消失を確認した。
 

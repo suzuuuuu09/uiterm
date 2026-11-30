@@ -112,6 +112,7 @@
               ++ [
                 pkgs.nodejs_24
                 pkgs.pnpm
+                pkgs.python3
               ]
               ++ gpuiLinuxDeps
               ++ pkgs.lib.optionals isLinux [ pkgs.zig_0_17 ];
