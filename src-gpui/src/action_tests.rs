@@ -9,7 +9,7 @@ fn terminal_window(
         let config = CliConfig::parse(&["uiterm".into(), "--font-size".into(), "19".into()]);
         let style = RenderStyleConfig::new(config.font.clone());
         let metrics = measure_cell_metrics(window.text_system(), &style);
-        LiveTerminalView::new_idle(config, style, metrics, window, cx)
+        LiveTerminalView::new_idle(config, style, metrics, ShutdownState::default(), window, cx)
     })
 }
 
@@ -252,8 +252,9 @@ fn macos_zoom_cache_and_quit_keep_their_default_keys(cx: &mut gpui::TestAppConte
             cx.notify();
         });
         assert!(!propagates("cmd-q", window, cx));
-        assert!(view.read(cx).herdr_handle.is_none());
-        assert!(view.read(cx).startup_task.is_none());
+        assert!(view.read(cx).herdr_handle.is_some());
+        assert!(view.read(cx).startup_task.is_some());
+        assert!(view.read(cx).shutdown_state.quitting.get());
     });
 }
 

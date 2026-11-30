@@ -61,6 +61,14 @@ nix develop --command python3 scripts/bench-app.py measure \
 
 記録には実測グリッド、シェル、ウィンドウの表示状態も添える。計測後は起動したウィンドウを閉じる。
 
+### macOSでの終了回帰テスト
+
+ログイン中のmacOS GUIセッションで実行する。実行元のアプリにはアクセシビリティ権限と、System Eventsのオートメーションを許可する。テストは隔離したHOMEとXDGで製品版を起動し、対象PIDのウィンドウの閉じるボタンを押す。起動中の試験ではFIFOでherdr-coreのバージョン確認を止め、閉じる操作が完了した後もそのPIDが生存していることを確認してから起動を再開する。PTY稼働中と起動中の閉じる操作、および起動中のmacOSアプリ終了要求は、起動元のシェルが終了コード0を受け取り、本体・supervisor・PTY・専用serve coreが終了することを確認する。終了要求を重ねる試験では、閉じる操作による停止待ちを確認してからmacOSへ終了を要求する。macOSの終了コールバックも停止待ちに入ったことを確認してからFIFOを解放し、シェルに終了コード0が返ることを確認する。閉じる操作による停止待ち中にSIGINTとSIGTERMを送る試験では、それぞれ終了コード130と143を確認する。
+
+```sh
+nix develop --command python3 scripts/test-macos-shutdown.py ./src-gpui/target/release/uiterm
+```
+
 ## 旧Tauri版との性能比較
 
 削除直前の [`261aee68d1acde92f65a777f799c2517d698d329`](https://github.com/suzuuuuu09/uiterm/tree/261aee68d1acde92f65a777f799c2517d698d329) を別の作業ツリーで開き、[そのコミットの開発手順](https://github.com/suzuuuuu09/uiterm/blob/261aee68d1acde92f65a777f799c2517d698d329/docs/development.md#tauri版のmacos配布ビルド) でビルドする。WebKitプロセスの差分集計が必要な場合は、同じコミットの計測スクリプトを使う。

@@ -15,7 +15,14 @@ mod renderer;
 mod settings;
 mod vt;
 
+use std::cell::{Cell, RefCell};
+use std::future::Future;
 use std::ops::Range;
+use std::rc::Rc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicI32, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use fonts::{
@@ -35,12 +42,12 @@ use gpui::{
     InputHandler, InspectorElementId, IntoElement, KeyBinding, KeyDownEvent, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render,
     ScrollWheelEvent, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle,
-    Window, WindowBounds, WindowOptions, actions, div, fill, hsla, point, prelude::*, px, rgb,
-    rgba, size,
+    WeakEntity, Window, WindowBounds, WindowOptions, actions, div, fill, hsla, point, prelude::*,
+    px, rgb, rgba, size,
 };
 use herdr::{
     CloseInfo, DirCleanupGuard, HerdrGuard, HerdrHandle, HerdrOutputStream, HerdrStartOptions,
-    SessionOutput,
+    HerdrStartupResult, SessionOutput,
 };
 use ime::{ImeBuffer, TerminalImeState};
 use input::{KeyDispatchDecision, classify_keydown};
@@ -84,18 +91,76 @@ const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
 fn install_signal_cleanup_watcher(
     runtime: &tokio::runtime::Runtime,
-) -> std::io::Result<tokio::task::JoinHandle<libc::c_int>> {
+    exit_signal: Arc<AtomicI32>,
+) -> std::io::Result<tokio::task::JoinHandle<()>> {
     use tokio::signal::unix::{SignalKind, signal};
 
     let _entered = runtime.enter();
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     Ok(runtime.spawn(async move {
-        tokio::select! {
+        let signal = tokio::select! {
             _ = terminate.recv() => libc::SIGTERM,
             _ = interrupt.recv() => libc::SIGINT,
-        }
+        };
+        exit_signal.store(signal, Ordering::Relaxed);
     }))
+}
+
+#[derive(Clone, Default)]
+struct ShutdownState {
+    views: Rc<RefCell<Vec<WeakEntity<LiveTerminalView>>>>,
+    completions: Rc<RefCell<Vec<tokio::sync::watch::Receiver<()>>>>,
+    quitting: Rc<Cell<bool>>,
+}
+
+impl ShutdownState {
+    fn stop_view(&self, cx: &mut App, view: &WeakEntity<LiveTerminalView>) {
+        let result = view.update(cx, |view, cx| view.start_shutdown(cx.background_executor()));
+        if let Ok(Some(completion)) = result {
+            self.completions.borrow_mut().push(completion);
+        }
+    }
+
+    fn begin(&self, cx: &mut App) {
+        let views = self.views.borrow().clone();
+        for view in views {
+            self.stop_view(cx, &view);
+        }
+    }
+
+    fn wait(&self, phase: &'static str) -> impl Future<Output = ()> + use<> {
+        let completions = self.completions.borrow().clone();
+        async move {
+            if std::env::var_os("UITERM_TEST_SHUTDOWN_TRACE").is_some()
+                && completions
+                    .iter()
+                    .any(|completion| completion.has_changed().is_ok())
+            {
+                eprintln!("uiterm: {phase} shutdown wait");
+            }
+            for mut completion in completions {
+                let _ = completion.changed().await;
+            }
+        }
+    }
+
+    fn request_quit(&self, cx: &mut App) {
+        if self.quitting.replace(true) {
+            return;
+        }
+
+        let state = self.clone();
+        cx.defer(move |cx| {
+            state.begin(cx);
+            let stopped = state.wait("app");
+            cx.spawn(async move |cx| {
+                stopped.await;
+                let _ = cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -330,6 +395,8 @@ impl CliConfig {
 // ---------------------------------------------------------------------------
 
 struct LiveTerminalView {
+    shutdown_state: ShutdownState,
+    shutting_down: bool,
     config: CliConfig,
     focus_handle: FocusHandle,
     style: RenderStyleConfig,
@@ -358,6 +425,7 @@ struct LiveTerminalView {
     last_ime_anchor: Option<Bounds<Pixels>>,
     last_ime_overlay: Option<(Bounds<Pixels>, ShapedLine)>,
     scroll_px_accum: f32,
+    startup_worker: Option<gpui::Task<HerdrStartupResult>>,
     startup_task: Option<gpui::Task<()>>,
     _output_task: Option<gpui::Task<()>>,
 }
@@ -367,10 +435,12 @@ impl LiveTerminalView {
         config: CliConfig,
         style: RenderStyleConfig,
         metrics: CellMetrics,
+        shutdown_state: ShutdownState,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut view = Self::new_idle(config, style, metrics, window, cx);
+        let mut view = Self::new_idle(config, style, metrics, shutdown_state.clone(), window, cx);
+        shutdown_state.views.borrow_mut().push(cx.weak_entity());
         view.start_session(false, cx);
 
         cx.observe_window_activation(window, |this, window, cx| {
@@ -394,18 +464,15 @@ impl LiveTerminalView {
         .detach();
 
         let view_weak = cx.weak_entity();
+        let close_shutdowns = shutdown_state.clone();
         window.on_window_should_close(cx, move |_window, cx| {
-            let _ = view_weak.update(cx, |this, _| {
-                this.shutdown();
-            });
+            close_shutdowns.stop_view(cx, &view_weak);
+            close_shutdowns
+                .views
+                .borrow_mut()
+                .retain(|view| view != &view_weak);
             true
         });
-
-        cx.on_app_quit(|this, _cx| {
-            this.shutdown();
-            std::future::ready(())
-        })
-        .detach();
 
         view
     }
@@ -414,6 +481,7 @@ impl LiveTerminalView {
         config: CliConfig,
         style: RenderStyleConfig,
         metrics: CellMetrics,
+        shutdown_state: ShutdownState,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -425,6 +493,8 @@ impl LiveTerminalView {
         let cache = RowShapeCache::new(config.render_mode);
 
         Self {
+            shutdown_state,
+            shutting_down: false,
             presented_ime_font: (style.fonts.regular.clone(), style.settings.font_size),
             config,
             focus_handle,
@@ -453,6 +523,7 @@ impl LiveTerminalView {
             last_ime_anchor: None,
             last_ime_overlay: None,
             scroll_px_accum: 0.0,
+            startup_worker: None,
             startup_task: None,
             _output_task: None,
         }
@@ -460,7 +531,7 @@ impl LiveTerminalView {
 
     fn start_session(&mut self, restarted: bool, cx: &mut Context<Self>) {
         self.mouse_presses.clear();
-        self.shutdown();
+        self.shutdown_blocking(cx);
         self.session_closed = None;
         self.session_error = None;
         self.vt = VtTerminal::new(self.vt.cols(), self.vt.rows(), self.config.terminal)
@@ -486,13 +557,20 @@ impl LiveTerminalView {
             wrap_iutf8: self.config.wrap_iutf8,
         };
 
-        let startup = cx
-            .background_executor()
-            .spawn(async move { HerdrGuard::start_live(opts) });
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        self.startup_worker = Some(cx.background_executor().spawn(async move {
+            let result = HerdrGuard::start_live(opts);
+            let _ = ready_tx.send(());
+            result
+        }));
         self.startup_task = Some(cx.spawn(async move |this, cx| {
-            let result = startup.await;
+            let _ = ready_rx.await;
             let _ = this.update(cx, |view, cx| {
                 view.startup_task = None;
+                let Some(worker) = view.startup_worker.take() else {
+                    return;
+                };
+                let result = cx.background_executor().block(worker);
                 match result {
                     Ok((guard, handle, stream)) => {
                         view.herdr_guard = Some(guard);
@@ -721,13 +799,48 @@ impl LiveTerminalView {
         .detach();
     }
 
-    fn shutdown(&mut self) {
+    fn shutdown_blocking(&mut self, cx: &App) {
+        let executor = cx.background_executor();
+        executor.block(executor.spawn(self.stop_session()));
+    }
+
+    fn stop_session(&mut self) -> impl Future<Output = ()> + use<> {
         self.startup_task = None;
         self._output_task = None;
         self.herdr_handle = None;
-        if let Some(mut guard) = self.herdr_guard.take() {
-            guard.stop_blocking();
+
+        let startup = self.startup_worker.take();
+        let guard = self.herdr_guard.take();
+        async move {
+            if let Some(startup) = startup
+                && let Ok((mut guard, _, _)) = startup.await
+            {
+                guard.stop_blocking();
+            }
+            if let Some(mut guard) = guard {
+                guard.stop_blocking();
+            }
         }
+    }
+
+    fn start_shutdown(
+        &mut self,
+        executor: &gpui::BackgroundExecutor,
+    ) -> Option<tokio::sync::watch::Receiver<()>> {
+        if self.shutting_down {
+            return None;
+        }
+        self.shutting_down = true;
+
+        let stop = self.stop_session();
+        let (done, completion) = tokio::sync::watch::channel(());
+        executor
+            .spawn(async move {
+                stop.await;
+                drop(done);
+            })
+            .detach();
+        Some(completion)
     }
 
     fn send_user_bytes(&mut self, bytes: Vec<u8>) {
@@ -756,7 +869,9 @@ impl LiveTerminalView {
         ActionState {
             focused: self.focus_handle.is_focused(window) && window.is_window_active(),
             composing: self.ime.is_composing(),
-            starting: self.startup_task.is_some(),
+            starting: self.startup_task.is_some()
+                || self.shutting_down
+                || self.shutdown_state.quitting.get(),
             has_selection: self.vt.has_selection(),
             connected: self.herdr_handle.is_some(),
             reconnectable: self.herdr_guard.is_some()
@@ -834,10 +949,7 @@ impl LiveTerminalView {
                 self.cache.clear();
             }
             #[cfg(target_os = "macos")]
-            Quit => {
-                self.shutdown();
-                cx.quit();
-            }
+            Quit => self.shutdown_state.request_quit(cx),
         }
         window.focus(&self.focus_handle);
         Ok(())
@@ -1987,13 +2099,16 @@ fn main() {
         .enable_io()
         .build()
         .expect("start signal cleanup runtime");
-    let quit_signal =
-        install_signal_cleanup_watcher(&signal_runtime).expect("install signal cleanup watcher");
+    let exit_signal = Arc::new(AtomicI32::new(0));
+    let quit_signal = install_signal_cleanup_watcher(&signal_runtime, exit_signal.clone())
+        .expect("install signal cleanup watcher");
 
     let started_at = Instant::now();
+    let shutdown_state = ShutdownState::default();
 
     Application::new().run(move |cx: &mut App| {
         let mut cfg = cfg;
+        let shutdown_state = shutdown_state.clone();
         if cfg!(target_os = "linux") || cfg.font.family.is_some() {
             let installed = cx.text_system().all_font_names();
             if let Some(family) = &mut cfg.font.family {
@@ -2006,34 +2121,42 @@ fn main() {
             fonts::init_linux_font_families(installed);
         }
 
-        {
-            let exit_signal = std::rc::Rc::new(std::cell::Cell::new(None));
-            cx.on_app_quit({
-                let exit_signal = exit_signal.clone();
-                move |_| {
-                    let signal = exit_signal.get();
-                    async move {
-                        // GPUI polls shutdown futures after running the synchronous cleanup callbacks.
-                        if let Some(signal) = signal {
-                            unsafe {
-                                libc::signal(signal, libc::SIG_DFL);
-                                libc::raise(signal);
-                            }
-                        }
+        let quit_shutdowns = shutdown_state.clone();
+        cx.on_app_quit(move |cx| {
+            quit_shutdowns.quitting.set(true);
+            quit_shutdowns.begin(cx);
+
+            // GPUI gives quit futures only 100ms, so wait before returning one.
+            cx.background_executor()
+                .block(quit_shutdowns.wait("platform"));
+            let signal = exit_signal.load(Ordering::Relaxed);
+            async move {
+                if signal != 0 {
+                    unsafe {
+                        libc::signal(signal, libc::SIG_DFL);
+                        libc::raise(signal);
                     }
                 }
-            })
-            .detach();
-            cx.spawn(async move |cx| {
-                if let Ok(signal) = quit_signal.await {
-                    exit_signal.set(Some(signal));
-                    let _ = cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+
+        let signal_shutdowns = shutdown_state.clone();
+        cx.spawn(async move |cx| {
+            if quit_signal.await.is_ok() {
+                let _ = cx.update(|cx| signal_shutdowns.request_quit(cx));
+            }
+        })
+        .detach();
+
+        if cfg.mode == RunMode::LiveTerminal {
+            let last_window_shutdowns = shutdown_state.clone();
+            cx.on_window_closed(move |cx| {
+                if cx.windows().is_empty() {
+                    last_window_shutdowns.request_quit(cx);
                 }
             })
             .detach();
-        }
-
-        if cfg.mode == RunMode::LiveTerminal {
             cx.bind_keys(actions::default_bindings());
         } else if cfg.mode == RunMode::ProbeUi {
             cx.bind_keys([
@@ -2077,8 +2200,11 @@ fn main() {
         let cfg_clone = cfg.clone();
         match live_setup {
             Some((style, metrics)) => {
-                cx.open_window(window_opts, |window, cx| {
-                    cx.new(|cx| LiveTerminalView::new(cfg_clone, style, metrics, window, cx))
+                let live_shutdowns = shutdown_state.clone();
+                cx.open_window(window_opts, move |window, cx| {
+                    cx.new(|cx| {
+                        LiveTerminalView::new(cfg_clone, style, metrics, live_shutdowns, window, cx)
+                    })
                 })
                 .expect("open live GPUI terminal window");
             }
@@ -2098,6 +2224,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shutdown_completion_can_be_awaited_by_two_waiters() {
+        let state = ShutdownState::default();
+        let (done, completion) = tokio::sync::watch::channel(());
+        state.completions.borrow_mut().push(completion);
+
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut app_wait = std::pin::pin!(state.wait("app"));
+        assert!(app_wait.as_mut().poll(&mut cx).is_pending());
+
+        let mut platform_wait = std::pin::pin!(state.wait("platform"));
+        assert!(platform_wait.as_mut().poll(&mut cx).is_pending());
+
+        drop(done);
+        assert!(app_wait.as_mut().poll(&mut cx).is_ready());
+        assert!(platform_wait.as_mut().poll(&mut cx).is_ready());
+    }
+
+    #[test]
     fn signal_watcher_delivers_sigterm_and_sigint_in_an_isolated_process() {
         const CHILD: &str = "UITERM_TEST_SIGNAL_WATCHER";
         if std::env::var_os(CHILD).is_some() {
@@ -2107,17 +2251,17 @@ mod tests {
                 .build()
                 .unwrap();
             for sig in [libc::SIGTERM, libc::SIGINT] {
-                let received = install_signal_cleanup_watcher(&runtime).unwrap();
+                let exit_signal = Arc::new(AtomicI32::new(0));
+                let received =
+                    install_signal_cleanup_watcher(&runtime, exit_signal.clone()).unwrap();
                 assert_eq!(unsafe { libc::raise(sig) }, 0);
-                assert_eq!(
-                    runtime
-                        .block_on(async {
-                            tokio::time::timeout(Duration::from_secs(2), received).await
-                        })
-                        .unwrap()
-                        .unwrap(),
-                    sig,
-                );
+                runtime
+                    .block_on(async {
+                        tokio::time::timeout(Duration::from_secs(2), received).await
+                    })
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(exit_signal.load(Ordering::Relaxed), sig);
             }
             return;
         }

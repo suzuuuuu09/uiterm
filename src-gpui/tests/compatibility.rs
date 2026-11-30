@@ -137,7 +137,7 @@ fn pty_iutf8_init_enables_utf8_backspace_on_real_herdr_pty() {
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "stty -echo && stty -a && printf '%s\\n' IUTF8_READY && exec cat".into(),
+            "stty -echo && stty -a && printf '%s' IUTF8_READY && exec cat".into(),
         ],
         bin,
     );
@@ -158,16 +158,22 @@ fn pty_iutf8_init_enables_utf8_backspace_on_real_herdr_pty() {
     let rt = tokio::runtime::Runtime::new().unwrap();
 
     let mut startup = Vec::new();
-    let ready = b"IUTF8_READY\r\n";
+    // The setup command prints the marker without a trailing newline.
+    let ready = b"IUTF8_READY";
+    let is_ready = |startup: &[u8]| startup.windows(ready.len()).any(|window| window == ready);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline && !startup.ends_with(ready) {
+    while Instant::now() < deadline && !is_ready(&startup) {
         if let Ok(Some(SessionOutput::Data(bytes))) = rt.block_on(async {
             tokio::time::timeout(Duration::from_millis(200), recv_output(&mut stream)).await
         }) {
             startup.extend(bytes);
         }
     }
-    assert!(startup.ends_with(ready), "expected PTY setup to finish");
+    assert!(
+        is_ready(&startup),
+        "expected PTY setup to finish; received: {:?}",
+        String::from_utf8_lossy(&startup)
+    );
     let settings = String::from_utf8_lossy(&startup);
     assert!(settings.split_whitespace().any(|word| word == "iutf8"));
     assert!(settings.split_whitespace().any(|word| word == "-echo"));
