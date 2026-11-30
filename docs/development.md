@@ -43,9 +43,20 @@ nix develop --command pnpm typecheck
 
 ## GitHub Actions CI
 
-Pull Requestとmainへのpushで、macOS ARM64（`macos-15`）とLinux x86_64（`ubuntu-24.04`）のRustfmt、Clippy、Rustテスト、GPUIのデバッグ・リリースビルドを実行する。TypeScriptの型検査とFlakeの全対象システム評価はLinuxで一度行う。
+Pull Request、mainへのpush、手動実行（`workflow_dispatch`）で実行する。先頭の `changes` ジョブで変更パスを判定し、ドキュメントのみの変更ではRustとTypeScript・Nixの重いジョブを省略する。各プラットフォームのジョブは `matrix` を使わず明示的なジョブ定義（`Rust (macos-15)`、`Rust (ubuntu-24.04)`、`TypeScript and Nix evaluation`）として配置しており、省略時でも対象チェックがGitHub上で `skipped` として報告され、必須チェックの未報告によるマージ不能を防ぐ。変更判定に失敗した場合は、そのイベントで対象となる検証ジョブを実行する。
 
-CIはFlakeの既定開発シェルを使う。CargoとpnpmのダウンロードはGitHub Actions cache、Nixのビルド済み依存は `cache.nixos.org` を使う。ActionはコミットSHAで固定し、依存のロックファイルを維持する。
+- **Pull Request**: macOS ARM64（`macos-15`）とLinux x86_64（`ubuntu-24.04`）で `rustfmt`、Clippy（`--all-targets -- -D warnings`）、Rustテスト（`--locked`）、dev-dependenciesなしの製品ビルド検査（`cargo check --lib --bins`）を実行し、LinuxでTypeScriptの型検査とFlakeの全対象システム評価を行う。`cargo test` が製品バイナリをリンク・実行するため、`cargo build`（debug）の重複ビルドは行わない。
+- **mainへのpush・手動実行**: 上記に加えて `Release build (macos-15)` と `Release build (ubuntu-24.04)` を並列ジョブとして実行し、`cargo build --locked --release` を検証する。同じPRの古い実行だけを自動キャンセルする。mainへのpushと手動実行には実行ごとに異なる並行実行グループを割り当てるため、待機中の実行も後続の実行で置き換わらない。
+
+CIはFlakeの既定開発シェルを使う。Cargoのレジストリとコンパイル済み依存クレート（`src-gpui/target` の `deps` / `build`）は `Swatinem/rust-cache` でキャッシュし、Nixの `rustc` 版・`Cargo.lock`・`flake.nix` / `flake.lock` ハッシュおよび `dev` / `release` の区別をキーに含めて古い成果物の混入を防ぐ。テスト時の `HOME` 隔離では `CARGO_HOME` を固定してレジストリの再取得と再コンパイルを防ぎ、pnpmのストアは `actions/cache`、Nixのビルド済み依存と固定版 `herdr-core` の土台は `cache.nixos.org` を使う。ActionはコミットSHAで固定し、依存のロックファイルを維持する。
+
+### CIの回帰確認
+
+| 操作 | 期待結果 |
+| --- | --- |
+| ドキュメントだけを変更したPRを開く | 変更判定が成功し、後続ジョブが `skipped` になる |
+| 検証用リポジトリで判定ステップを `exit 1` に差し替え、PRのCIを実行する | 判定ジョブは失敗するが、両OSのRustとTypeScript・Nixのジョブは実行される |
+| 検証用リポジトリのmainへ、先行CIの実行中にRustの変更とドキュメントだけの変更を順にpushする | Rustの変更に対するCIが維持され、両OSのRustとリリースビルドが実行される |
 
 ## GPUIの実機検証と性能測定
 

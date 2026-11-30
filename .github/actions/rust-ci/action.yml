@@ -1,0 +1,63 @@
+name: Rust CI
+description: Set up Nix, Cargo cache, and run Rust checks or release build
+inputs:
+  mode:
+    description: Execution mode (dev or release)
+    required: true
+  cache-key:
+    description: Shared cache key prefix differentiating dev and release builds
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      with:
+        extra_nix_config: experimental-features = nix-command flakes
+
+    - name: Pin CARGO_HOME
+      shell: bash
+      run: echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" >> "$GITHUB_ENV"
+
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: src-gpui
+        shared-key: ${{ inputs.cache-key }}
+        cmd-format: nix develop ${{ github.workspace }} --no-write-lock-file --command {0}
+        cache-bin: false
+
+    - name: Prepare isolated test home and runtime directory
+      if: inputs.mode == 'dev'
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/uiterm-home" "$RUNNER_TEMP/uiterm-runtime"
+        chmod 700 "$RUNNER_TEMP/uiterm-runtime"
+
+    - name: Rustfmt
+      if: inputs.mode == 'dev'
+      shell: bash
+      run: nix develop --no-write-lock-file --command cargo fmt --check --manifest-path src-gpui/Cargo.toml
+
+    - name: Clippy
+      if: inputs.mode == 'dev'
+      shell: bash
+      run: nix develop --no-write-lock-file --command cargo clippy --locked --manifest-path src-gpui/Cargo.toml --all-targets -- -D warnings
+
+    - name: Rust tests
+      if: inputs.mode == 'dev'
+      shell: bash
+      run: |
+        nix develop --no-write-lock-file --command env \
+          HOME="$RUNNER_TEMP/uiterm-home" \
+          XDG_RUNTIME_DIR="$RUNNER_TEMP/uiterm-runtime" \
+          cargo test --locked --manifest-path src-gpui/Cargo.toml
+
+    - name: Check product targets without dev-dependencies
+      if: inputs.mode == 'dev'
+      shell: bash
+      run: nix develop --no-write-lock-file --command cargo check --locked --manifest-path src-gpui/Cargo.toml --lib --bins
+
+    - name: Build GPUI release binary
+      if: inputs.mode == 'release'
+      shell: bash
+      run: nix develop --no-write-lock-file --command cargo build --locked --release --manifest-path src-gpui/Cargo.toml

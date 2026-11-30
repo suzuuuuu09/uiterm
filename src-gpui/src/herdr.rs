@@ -25,7 +25,10 @@ use crate::{
 };
 
 #[path = "../../native/herdr/process.rs"]
-pub(crate) mod process;
+mod process;
+
+#[doc(hidden)]
+pub use process::{SUPERVISOR_FLAG, run_supervisor};
 
 use process::{CORE_VERSION, CoreProcessError, CoreSupervisor, STOP_TIMEOUT};
 pub const HEADER_LEN: usize = 9;
@@ -138,14 +141,17 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Fram
     })
 }
 
-pub(crate) struct DirCleanupGuard(Option<PathBuf>);
+#[doc(hidden)]
+pub struct DirCleanupGuard(Option<PathBuf>);
 
 impl DirCleanupGuard {
-    pub(crate) fn create(tag: &str) -> io::Result<Self> {
+    #[doc(hidden)]
+    pub fn create(tag: &str) -> io::Result<Self> {
         create_private_dir(tag).map(|dir| Self(Some(dir)))
     }
 
-    pub(crate) fn path(&self) -> &Path {
+    #[doc(hidden)]
+    pub fn path(&self) -> &Path {
         self.0.as_deref().expect("private directory is owned")
     }
 }
@@ -318,7 +324,7 @@ pub struct HerdrHandle {
 }
 
 impl HerdrHandle {
-    #[cfg(test)]
+    #[doc(hidden)]
     pub fn test_writer() -> (Self, mpsc::Receiver<Vec<Frame>>) {
         let (writer_tx, rx) = mpsc::channel(16);
         (
@@ -520,8 +526,7 @@ impl HerdrGuard {
         Self::take_stream(session)
     }
 
-    #[cfg(test)]
-    #[allow(dead_code)]
+    #[doc(hidden)]
     pub fn socket_path(&self) -> &Path {
         self.supervisor.endpoint().0
     }
@@ -995,6 +1000,8 @@ mod tests {
             ],
         )
         .await;
+        assert!(session.automatic_input_supported);
+        assert!(session.attach_channel > 0);
 
         tokio::time::timeout(Duration::from_secs(5), async {
             let mut output = Vec::new();
@@ -1288,68 +1295,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn isolated_herdr_core_roundtrip_resize_and_auto_input() {
-        let (mut daemon, mut sess) = start("unit", vec!["/bin/sh".into()]).await;
-        assert!(sess.automatic_input_supported);
-        assert!(sess.attach_channel > 0);
-
-        sess.resize(110, 32).await.expect("resize");
-        tokio::time::sleep(Duration::from_millis(80)).await;
-        sess.write_user(b"stty size; printf '%s%s\\n' GPUI_ HERDR_OK\n".to_vec())
-            .await
-            .expect("write_user");
-
-        let mut captured = String::new();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline && !captured.contains("GPUI_HERDR_OK") {
-            match tokio::time::timeout(Duration::from_millis(200), sess.recv_output()).await {
-                Ok(Some(SessionOutput::Data(bytes))) => {
-                    captured.push_str(&String::from_utf8_lossy(&bytes));
-                }
-                Ok(Some(SessionOutput::Closed(_))) | Ok(None) => break,
-                Ok(Some(SessionOutput::Resize { .. })) | Err(_) => {}
-            }
-        }
-        drop(sess);
-        daemon.stop().await.unwrap();
-        assert!(
-            captured.contains("32 110"),
-            "expected resized 32 110 in output, got: {captured:?}"
-        );
-        assert!(
-            captured.contains("GPUI_HERDR_OK"),
-            "expected marker in output, got: {captured:?}"
-        );
-    }
-
-    #[tokio::test]
     async fn focus_frame_delivers_csi_i_o_when_mode_1004_enabled() {
         let (mut daemon, mut sess) = start("focus", vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                "stty raw -echo; printf 'READY\\n'; dd bs=1 count=6 2>/dev/null | od -An -tx1; stty sane".into(),
-            ]).await;
-
-        let mut ready_buf = String::new();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline && !ready_buf.contains("READY") {
-            match tokio::time::timeout(Duration::from_millis(200), sess.recv_output()).await {
-                Ok(Some(SessionOutput::Data(bytes))) => {
-                    ready_buf.push_str(&String::from_utf8_lossy(&bytes));
-                }
-                Ok(Some(SessionOutput::Closed(_))) | Ok(None) => break,
-                Ok(Some(SessionOutput::Resize { .. })) | Err(_) => {}
-            }
-        }
-        assert!(ready_buf.contains("READY"), "got: {ready_buf:?}");
-
-        // Send FOCUS(true) and FOCUS(false); herdr-core emits CSI I (1b 5b 49) & CSI O (1b 5b 4f)
-        // when mode 1004 is enabled via VT, OR let's enable 1004 before FOCUS if herdr-core tracks it!
-        // Note: herdr-core's VT parser tracks DEC 1004 on PTY output, so let's send it via printf first.
-        drop(sess);
-        daemon.stop().await.unwrap();
-
-        let (mut daemon, mut sess) = start("focus2", vec![
                 "/bin/sh".into(),
                 "-c".into(),
                 "stty raw -echo; printf '\\033[?1004hREADY\\n'; dd bs=1 count=6 2>/dev/null | od -An -tx1; stty sane".into(),

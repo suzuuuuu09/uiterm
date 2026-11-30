@@ -6,14 +6,11 @@ mod fonts;
 
 use actions::{ActionMessage, ActionState, TerminalAction};
 use diagnostics::GpuiPocView;
-mod herdr;
+pub(crate) use uiterm::{herdr, os, settings, vt};
 mod ime;
 mod input;
 mod locale;
-mod os;
 mod renderer;
-mod settings;
-mod vt;
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -2073,7 +2070,7 @@ fn main() {
 
     if raw_os_args
         .get(1)
-        .is_some_and(|a| a == herdr::process::SUPERVISOR_FLAG)
+        .is_some_and(|a| a == herdr::SUPERVISOR_FLAG)
     {
         // The GUI's background thread can spawn us with SIGCHLD blocked.
         // Unblock it before Tokio creates workers so child exit can wake their waits.
@@ -2096,7 +2093,7 @@ fn main() {
             .enable_all()
             .build()
             .expect("start core supervisor runtime");
-        if let Err(error) = runtime.block_on(herdr::process::run_supervisor()) {
+        if let Err(error) = runtime.block_on(herdr::run_supervisor()) {
             eprintln!("uiterm: {error}");
             std::process::exit(1);
         }

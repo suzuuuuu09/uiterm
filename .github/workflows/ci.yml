@@ -5,71 +5,139 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  rust:
-    name: Rust (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - macos-15
-          - ubuntu-24.04
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.rust != 'false' }}
+      ts_nix: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.ts_nix != 'false' }}
+    steps:
+      - if: github.event_name == 'push'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - id: filter
+        if: github.event_name != 'workflow_dispatch'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            rust:
+              - 'src-gpui/**'
+              - 'native/**'
+              - 'poc/config-runtime/**'
+              - 'flake.nix'
+              - 'flake.lock'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+              - '.cargo/**'
+              - 'rust-toolchain*'
+              - 'rustfmt.toml'
+              - '.rustfmt.toml'
+              - 'clippy.toml'
+              - '.clippy.toml'
+            ts_nix:
+              - 'poc/config-runtime/**'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'tsconfig.json'
+              - 'flake.nix'
+              - 'flake.lock'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+
+  rust-macos:
+    name: Rust (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 45
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rust != 'false') }}
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
-
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: ./.github/actions/rust-ci
         with:
-          extra_nix_config: experimental-features = nix-command flakes
+          mode: dev
+          cache-key: dev-${{ hashFiles('flake.nix', 'flake.lock') }}
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+  rust-linux:
+    name: Rust (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rust != 'false') }}
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/rust-ci
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ runner.os }}-cargo-${{ hashFiles('src-gpui/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
+          mode: dev
+          cache-key: dev-${{ hashFiles('flake.nix', 'flake.lock') }}
 
-      - name: Prepare isolated test home and runtime directory
-        run: |
-          mkdir -p "$RUNNER_TEMP/uiterm-home" "$RUNNER_TEMP/uiterm-runtime"
-          chmod 700 "$RUNNER_TEMP/uiterm-runtime"
+  release-macos:
+    name: Release build (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 45
+    needs: changes
+    if: >-
+      ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+      && (needs.changes.result != 'success' || needs.changes.outputs.rust != 'false') }}
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Rustfmt
-        run: nix develop --no-write-lock-file --command cargo fmt --check --manifest-path src-gpui/Cargo.toml
+      - uses: ./.github/actions/rust-ci
+        with:
+          mode: release
+          cache-key: release-${{ hashFiles('flake.nix', 'flake.lock') }}
 
-      - name: Clippy
-        run: nix develop --no-write-lock-file --command cargo clippy --locked --manifest-path src-gpui/Cargo.toml --all-targets -- -D warnings
+  release-linux:
+    name: Release build (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    needs: changes
+    if: >-
+      ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+      && (needs.changes.result != 'success' || needs.changes.outputs.rust != 'false') }}
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Rust tests
-        env:
-          HOME: ${{ runner.temp }}/uiterm-home
-          XDG_RUNTIME_DIR: ${{ runner.temp }}/uiterm-runtime
-        run: nix develop --no-write-lock-file --command cargo test --locked --manifest-path src-gpui/Cargo.toml
-
-      - name: Build GPUI product
-        run: |
-          nix develop --no-write-lock-file --command cargo build --locked --manifest-path src-gpui/Cargo.toml
-          nix develop --no-write-lock-file --command cargo build --locked --release --manifest-path src-gpui/Cargo.toml
+      - uses: ./.github/actions/rust-ci
+        with:
+          mode: release
+          cache-key: release-${{ hashFiles('flake.nix', 'flake.lock') }}
 
   typescript-and-flake:
     name: TypeScript and Nix evaluation
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-
+    timeout-minutes: 20
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ts_nix != 'false') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
