@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -23,8 +23,8 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      rust: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.rust == 'true' }}
-      ts_nix: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.ts_nix == 'true' }}
+      rust: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.rust != 'false' }}
+      ts_nix: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.ts_nix != 'false' }}
     steps:
       - if: github.event_name == 'push'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,7 +65,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rust != 'false') }}
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
@@ -82,7 +82,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rust != 'false') }}
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
@@ -99,7 +99,9 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     needs: changes
-    if: (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && needs.changes.outputs.rust == 'true'
+    if: >-
+      ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+      && (needs.changes.result != 'success' || needs.changes.outputs.rust != 'false') }}
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
@@ -116,7 +118,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     needs: changes
-    if: (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && needs.changes.outputs.rust == 'true'
+    if: >-
+      ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+      && (needs.changes.result != 'success' || needs.changes.outputs.rust != 'false') }}
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
@@ -133,7 +137,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     needs: changes
-    if: needs.changes.outputs.ts_nix == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ts_nix != 'false') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
