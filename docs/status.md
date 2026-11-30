@@ -27,6 +27,8 @@ GPUIへの製品移行と単一端末の共通Action APIの移植を完了した
 
 PR #24のmacOS性能検証で見つかった約5秒のPTY起動遅延をPR #25で修正し、mainにマージした（`d23e498`）。専用supervisorはTokioランタイムの生成前に `SIGCHLD` のブロックを解除する。macOSの同条件比較では、PTY準備に5秒以上かかった試行が24回中10回から0回に減り、p95は5,280.21 msから254.40 msに短縮した。[PTY起動遅延の修正と測定結果](implementation/phase2-final-performance.md#pty起動遅延の修正)
 
-PR #25ではRustの通常テスト115件とignoredテスト2件、macOS終了回帰6件が成功した。セッション復旧とIMEの自動テストも通過した。描画診断では修正前後の3組で回帰を確認しなかった。PRの最終コミットではmacOS・LinuxのRust CIとTypeScript・Nix評価が成功した。[最終性能検証](implementation/phase2-final-performance.md#終了セッション描画の回帰検証)・[PR #25](https://github.com/suzuuuuu09/uiterm/pull/25)
+PR #25ではRustの通常テスト115件とignoredテスト2件、macOS終了回帰6件が成功した。セッション復旧とIMEの自動テストも通過した。PRの最終コミットではmacOS・LinuxのRust CIとTypeScript・Nix評価が成功した。[PR #25](https://github.com/suzuuuuu09/uiterm/pull/25)
+
+描画診断では、履歴スクロールの描画準備 p95 の中央値が1,661 µsから1,850 µsに上昇した。試行範囲は重なり、フレーム間隔 p95 の中央値は同じだった。修正前後の3組では描画性能の回帰の有無を確定できなかった。[描画の回帰検証](implementation/phase2-final-performance.md#終了セッション描画の回帰検証)
 
 以上の製品版の実装と検証結果をもってPhase 2を完了とし、[Phase 3](plan/roadmap.md#phase-3--ワークスペース) に着手できる状態とする。macOS実IMEの再検証、NixOS / Hyprland実機検証、追加性能比較は [Phase 6の残課題](plan/roadmap.md#phase-6--mvp完成) とする。アイドル時CPUと表示同期通知、`grid` の上流対応は [ADR-0010](adr/0010-evaluate-native-gpui-terminal.md#consequences) を参照。
