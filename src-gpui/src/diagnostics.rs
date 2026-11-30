@@ -55,7 +55,16 @@ fn feed_benchmark_output(
     .map_err(|_| "benchmark writer closed")
 }
 
+const BURST_TIMEOUT: Duration = Duration::from_secs(20);
 const BURST_WORKLOAD_COMMAND: &[u8] = b"if python3 scripts/bench-app.py workload --mib 5 --seconds 0; then printf '%s%s\\n' GPUI_BURST_ OK; else printf '%s%s\\n' GPUI_BURST_ FAILED; fi\n";
+
+fn validate_burst_bytes(bytes: usize) -> Result<(), &'static str> {
+    // herdr-core can discard pending output and send a repaint before the marker.
+    if bytes < 5 * 1024 * 1024 {
+        return Err("burst completion marker arrived with incomplete output");
+    }
+    Ok(())
+}
 
 fn contains_stream_marker(tail: &mut Vec<u8>, bytes: &[u8], marker: &[u8]) -> bool {
     let limit = marker.len() - 1;
@@ -160,6 +169,22 @@ impl GpuiPocView {
         } else {
             None
         };
+
+        if cfg.mode == RunMode::BenchWindow && cfg.scenario == BenchScenario::Burst5MiB {
+            // An occluded window may stop receiving animation frames.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(BURST_TIMEOUT).await;
+                let _ = this.update(cx, |view, cx| {
+                    if let Some(bench) = &mut view.bench
+                        && !bench.bench_finished
+                    {
+                        bench.failure.get_or_insert("burst workload timed out");
+                        Self::finish_benchmark(bench, cx);
+                    }
+                });
+            })
+            .detach();
+        }
 
         Self {
             focus_handle,
@@ -594,8 +619,9 @@ impl GpuiPocView {
                         - bench.first_render_ms.unwrap_or(0.0);
                     if saw_end {
                         bench.aux_metric_ms = elapsed_ms;
-                    } else if elapsed_ms > 20_000.0 {
-                        bench.failure.get_or_insert("burst workload timed out");
+                        if let Err(error) = validate_burst_bytes(bench.aux_bytes) {
+                            bench.failure.get_or_insert(error);
+                        }
                     }
                     saw_end || bench.failure.is_some()
                 }
@@ -604,8 +630,7 @@ impl GpuiPocView {
 
         bench.total_frames += 1;
         if done {
-            bench.bench_finished = true;
-            Self::report_bench_and_quit(bench, cx);
+            Self::finish_benchmark(bench, cx);
             return;
         }
 
@@ -705,7 +730,9 @@ impl GpuiPocView {
         }
     }
 
-    fn report_bench_and_quit(bench: &mut BenchState, cx: &mut Context<Self>) {
+    fn finish_benchmark(bench: &mut BenchState, cx: &mut Context<Self>) {
+        bench.bench_finished = true;
+
         let mut sorted = bench.frame_times_ms.clone();
         if sorted.is_empty() {
             sorted.push(0.0);
@@ -749,7 +776,10 @@ impl GpuiPocView {
             bench.first_render_ms.unwrap_or(0.0)
         );
         if let Some(failure) = bench.failure {
-            eprintln!("  status           : failed ({failure})");
+            eprintln!(
+                "  status           : failed ({failure}, bytes={:.1} KiB)",
+                bench.aux_bytes as f64 / 1024.0,
+            );
         } else {
             println!(
                 "  aux_ms           : {:.2} ms (bytes={:.1} KiB)",
@@ -1658,6 +1688,12 @@ impl Render for GpuiPocView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn burst_success_marker_requires_the_output_to_have_arrived() {
+        assert!(validate_burst_bytes(1158 * 1024).is_err());
+        assert!(validate_burst_bytes(5 * 1024 * 1024).is_ok());
+    }
 
     #[test]
     fn burst_command_marks_workload_success_and_failure_separately() {
