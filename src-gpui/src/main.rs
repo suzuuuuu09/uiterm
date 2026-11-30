@@ -2075,6 +2075,22 @@ fn main() {
         .get(1)
         .is_some_and(|a| a == herdr::process::SUPERVISOR_FLAG)
     {
+        // The GUI's background thread can spawn us with SIGCHLD blocked.
+        // Unblock it before Tokio creates workers so child exit can wake their waits.
+        let result = unsafe {
+            let mut mask = std::mem::zeroed();
+            libc::sigemptyset(&mut mask);
+            libc::sigaddset(&mut mask, libc::SIGCHLD);
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &mask, std::ptr::null_mut())
+        };
+        if result != 0 {
+            eprintln!(
+                "uiterm: unblock SIGCHLD for core supervisor: {}",
+                std::io::Error::from_raw_os_error(result)
+            );
+            std::process::exit(1);
+        }
+
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
