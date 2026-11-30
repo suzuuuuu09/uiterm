@@ -16,8 +16,13 @@ mod settings;
 mod vt;
 
 use std::cell::{Cell, RefCell};
+use std::future::Future;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicI32, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use fonts::{
@@ -86,51 +91,66 @@ const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
 fn install_signal_cleanup_watcher(
     runtime: &tokio::runtime::Runtime,
-) -> std::io::Result<tokio::task::JoinHandle<libc::c_int>> {
+    exit_signal: Arc<AtomicI32>,
+) -> std::io::Result<tokio::task::JoinHandle<()>> {
     use tokio::signal::unix::{SignalKind, signal};
 
     let _entered = runtime.enter();
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     Ok(runtime.spawn(async move {
-        tokio::select! {
+        let signal = tokio::select! {
             _ = terminate.recv() => libc::SIGTERM,
             _ = interrupt.recv() => libc::SIGINT,
-        }
+        };
+        exit_signal.store(signal, Ordering::Relaxed);
     }))
 }
 
 #[derive(Clone, Default)]
 struct ShutdownState {
     views: Rc<RefCell<Vec<WeakEntity<LiveTerminalView>>>>,
-    tasks: Rc<RefCell<Vec<gpui::Task<()>>>>,
+    completions: Rc<RefCell<Vec<tokio::sync::watch::Receiver<()>>>>,
     quitting: Rc<Cell<bool>>,
 }
 
-fn begin_shutdowns(cx: &mut App, state: &ShutdownState) {
-    let views = state.views.borrow().clone();
-    let mut tasks = Vec::new();
-    for view in views {
-        let result: gpui::Result<Option<gpui::Task<()>>> =
-            view.update(cx, |view, cx| view.start_shutdown(cx.background_executor()));
-        if let Ok(Some(task)) = result {
-            tasks.push(task);
+impl ShutdownState {
+    fn stop_view(&self, cx: &mut App, view: &WeakEntity<LiveTerminalView>) {
+        let result = view.update(cx, |view, cx| view.start_shutdown(cx.background_executor()));
+        if let Ok(Some(completion)) = result {
+            self.completions.borrow_mut().push(completion);
         }
     }
-    state.tasks.borrow_mut().extend(tasks);
-}
 
-fn take_shutdowns(state: &ShutdownState) -> Vec<gpui::Task<()>> {
-    std::mem::take(&mut *state.tasks.borrow_mut())
-}
+    fn begin(&self, cx: &mut App) {
+        let views = self.views.borrow().clone();
+        for view in views {
+            self.stop_view(cx, &view);
+        }
+    }
 
-fn record_quit_signal(
-    signal: libc::c_int,
-    exit_signal: &Cell<Option<libc::c_int>>,
-    shutdown_state: &ShutdownState,
-) -> bool {
-    exit_signal.set(Some(signal));
-    !shutdown_state.quitting.replace(true)
+    async fn wait(completions: Vec<tokio::sync::watch::Receiver<()>>) {
+        for mut completion in completions {
+            let _ = completion.changed().await;
+        }
+    }
+
+    fn request_quit(&self, cx: &mut App) {
+        if self.quitting.replace(true) {
+            return;
+        }
+
+        let state = self.clone();
+        cx.defer(move |cx| {
+            state.begin(cx);
+            let completions = state.completions.borrow().clone();
+            cx.spawn(async move |cx| {
+                Self::wait(completions).await;
+                let _ = cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -436,11 +456,7 @@ impl LiveTerminalView {
         let view_weak = cx.weak_entity();
         let close_shutdowns = shutdown_state.clone();
         window.on_window_should_close(cx, move |_window, cx| {
-            if let Ok(Some(task)) =
-                view_weak.update(cx, |this, cx| this.start_shutdown(cx.background_executor()))
-            {
-                close_shutdowns.tasks.borrow_mut().push(task);
-            }
+            close_shutdowns.stop_view(cx, &view_weak);
             close_shutdowns
                 .views
                 .borrow_mut()
@@ -774,40 +790,47 @@ impl LiveTerminalView {
     }
 
     fn shutdown_blocking(&mut self, cx: &App) {
-        self.startup_task = None;
-        if let Some(worker) = self.startup_worker.take() {
-            // Dropping an in-flight task does not wait for its synchronous core startup.
-            drop(cx.background_executor().block(worker));
-        }
-
-        self._output_task = None;
-        self.herdr_handle = None;
-        if let Some(mut guard) = self.herdr_guard.take() {
-            guard.stop_blocking();
-        }
+        let executor = cx.background_executor();
+        executor.block(executor.spawn(self.stop_session()));
     }
 
-    fn start_shutdown(&mut self, executor: &gpui::BackgroundExecutor) -> Option<gpui::Task<()>> {
-        if self.shutting_down {
-            return None;
-        }
-        self.shutting_down = true;
+    fn stop_session(&mut self) -> impl Future<Output = ()> + use<> {
         self.startup_task = None;
         self._output_task = None;
         self.herdr_handle = None;
 
         let startup = self.startup_worker.take();
-        let mut guard = self.herdr_guard.take();
-        Some(executor.spawn(async move {
+        let guard = self.herdr_guard.take();
+        async move {
             if let Some(startup) = startup
-                && let Ok((mut started, _, _)) = startup.await
+                && let Ok((mut guard, _, _)) = startup.await
             {
-                started.stop_blocking();
-            }
-            if let Some(mut guard) = guard.take() {
                 guard.stop_blocking();
             }
-        }))
+            if let Some(mut guard) = guard {
+                guard.stop_blocking();
+            }
+        }
+    }
+
+    fn start_shutdown(
+        &mut self,
+        executor: &gpui::BackgroundExecutor,
+    ) -> Option<tokio::sync::watch::Receiver<()>> {
+        if self.shutting_down {
+            return None;
+        }
+        self.shutting_down = true;
+
+        let stop = self.stop_session();
+        let (done, completion) = tokio::sync::watch::channel(());
+        executor
+            .spawn(async move {
+                stop.await;
+                drop(done);
+            })
+            .detach();
+        Some(completion)
     }
 
     fn send_user_bytes(&mut self, bytes: Vec<u8>) {
@@ -916,23 +939,7 @@ impl LiveTerminalView {
                 self.cache.clear();
             }
             #[cfg(target_os = "macos")]
-            Quit => {
-                let shutdown_state = self.shutdown_state.clone();
-                if !shutdown_state.quitting.replace(true) {
-                    cx.spawn(async move |_this, cx| {
-                        let tasks = cx.update(|cx| {
-                            begin_shutdowns(cx, &shutdown_state);
-                            take_shutdowns(&shutdown_state)
-                        });
-                        let Ok(tasks) = tasks else { return };
-                        for task in tasks {
-                            task.await;
-                        }
-                        let _ = cx.update(|cx| cx.quit());
-                    })
-                    .detach();
-                }
-            }
+            Quit => self.shutdown_state.request_quit(cx),
         }
         window.focus(&self.focus_handle);
         Ok(())
@@ -2082,8 +2089,9 @@ fn main() {
         .enable_io()
         .build()
         .expect("start signal cleanup runtime");
-    let quit_signal =
-        install_signal_cleanup_watcher(&signal_runtime).expect("install signal cleanup watcher");
+    let exit_signal = Arc::new(AtomicI32::new(0));
+    let quit_signal = install_signal_cleanup_watcher(&signal_runtime, exit_signal.clone())
+        .expect("install signal cleanup watcher");
 
     let started_at = Instant::now();
     let shutdown_state = ShutdownState::default();
@@ -2103,72 +2111,40 @@ fn main() {
             fonts::init_linux_font_families(installed);
         }
 
-        {
-            let exit_signal = std::rc::Rc::new(std::cell::Cell::new(None));
-            cx.on_app_quit({
-                let exit_signal = exit_signal.clone();
-                move |_| {
-                    let signal = exit_signal.get();
-                    async move {
-                        // GPUI polls shutdown futures after running the synchronous cleanup callbacks.
-                        if let Some(signal) = signal {
-                            unsafe {
-                                libc::signal(signal, libc::SIG_DFL);
-                                libc::raise(signal);
-                            }
-                        }
+        let quit_shutdowns = shutdown_state.clone();
+        cx.on_app_quit(move |cx| {
+            quit_shutdowns.quitting.set(true);
+            quit_shutdowns.begin(cx);
+
+            // GPUI gives quit futures only 100ms, so wait before returning one.
+            let completions = quit_shutdowns.completions.borrow().clone();
+            cx.background_executor()
+                .block(ShutdownState::wait(completions));
+            let signal = exit_signal.load(Ordering::Relaxed);
+            async move {
+                if signal != 0 {
+                    unsafe {
+                        libc::signal(signal, libc::SIG_DFL);
+                        libc::raise(signal);
                     }
                 }
-            })
-            .detach();
-            let quit_shutdowns = shutdown_state.clone();
-            cx.on_app_quit(move |cx| {
-                if !quit_shutdowns.quitting.replace(true) {
-                    begin_shutdowns(cx, &quit_shutdowns);
-                }
-                let tasks = take_shutdowns(&quit_shutdowns);
-                // GPUI gives quit futures only 100ms, so finish cleanup before returning one.
-                cx.background_executor().block(async move {
-                    for task in tasks {
-                        task.await;
-                    }
-                });
-                std::future::ready(())
-            })
-            .detach();
-            let signal_shutdowns = shutdown_state.clone();
-            cx.spawn(async move |cx| {
-                if let Ok(signal) = quit_signal.await {
-                    let should_shutdown =
-                        record_quit_signal(signal, &exit_signal, &signal_shutdowns);
-                    if should_shutdown {
-                        let tasks = cx.update(|cx| {
-                            begin_shutdowns(cx, &signal_shutdowns);
-                            take_shutdowns(&signal_shutdowns)
-                        });
-                        let Ok(tasks) = tasks else { return };
-                        for task in tasks {
-                            task.await;
-                        }
-                        let _ = cx.update(|cx| cx.quit());
-                    }
-                }
-            })
-            .detach();
-        }
+            }
+        })
+        .detach();
+
+        let signal_shutdowns = shutdown_state.clone();
+        cx.spawn(async move |cx| {
+            if quit_signal.await.is_ok() {
+                let _ = cx.update(|cx| signal_shutdowns.request_quit(cx));
+            }
+        })
+        .detach();
 
         if cfg.mode == RunMode::LiveTerminal {
             let last_window_shutdowns = shutdown_state.clone();
             cx.on_window_closed(move |cx| {
-                if cx.windows().is_empty() && !last_window_shutdowns.quitting.replace(true) {
-                    let tasks = take_shutdowns(&last_window_shutdowns);
-                    cx.spawn(async move |cx| {
-                        for task in tasks {
-                            task.await;
-                        }
-                        let _ = cx.update(|cx| cx.quit());
-                    })
-                    .detach();
+                if cx.windows().is_empty() {
+                    last_window_shutdowns.request_quit(cx);
                 }
             })
             .detach();
@@ -2239,20 +2215,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn signal_received_during_an_existing_shutdown_keeps_its_exit_status() {
-        let shutdown_state = ShutdownState::default();
-        shutdown_state.quitting.set(true);
-        let exit_signal = Cell::new(None);
-
-        assert!(!record_quit_signal(
-            libc::SIGTERM,
-            &exit_signal,
-            &shutdown_state,
-        ));
-        assert_eq!(exit_signal.get(), Some(libc::SIGTERM));
-    }
-
-    #[test]
     fn signal_watcher_delivers_sigterm_and_sigint_in_an_isolated_process() {
         const CHILD: &str = "UITERM_TEST_SIGNAL_WATCHER";
         if std::env::var_os(CHILD).is_some() {
@@ -2262,17 +2224,17 @@ mod tests {
                 .build()
                 .unwrap();
             for sig in [libc::SIGTERM, libc::SIGINT] {
-                let received = install_signal_cleanup_watcher(&runtime).unwrap();
+                let exit_signal = Arc::new(AtomicI32::new(0));
+                let received =
+                    install_signal_cleanup_watcher(&runtime, exit_signal.clone()).unwrap();
                 assert_eq!(unsafe { libc::raise(sig) }, 0);
-                assert_eq!(
-                    runtime
-                        .block_on(async {
-                            tokio::time::timeout(Duration::from_secs(2), received).await
-                        })
-                        .unwrap()
-                        .unwrap(),
-                    sig,
-                );
+                runtime
+                    .block_on(async {
+                        tokio::time::timeout(Duration::from_secs(2), received).await
+                    })
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(exit_signal.load(Ordering::Relaxed), sig);
             }
             return;
         }

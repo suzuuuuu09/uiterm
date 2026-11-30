@@ -82,7 +82,17 @@ def release_startup_fifo(path, timeout=5):
             return
 
 
-def check_shutdown(binary, during_startup=False, platform_quit=False, signal=None):
+def collect_pid_roles(pid_files, observed):
+    roles = observed.copy()
+    for role, path in pid_files.items():
+        if path.exists() and (value := path.read_text().strip()):
+            roles[int(value)] = role
+    return roles
+
+
+def check_shutdown(
+    binary, *, during_startup=False, platform_quit=False, signal=None, close_first=False,
+):
     with tempfile.TemporaryDirectory(prefix="uiterm-shutdown-", dir="/tmp") as directory:
         root = Path(directory)
         env = os.environ.copy()
@@ -96,11 +106,12 @@ def check_shutdown(binary, during_startup=False, platform_quit=False, signal=Non
 
         app_pid = root / "app-pid"
         pty_pid = root / "pty-pid"
-        tracked_pids = set()
+        pid_files = {"app": app_pid, "PTY command": pty_pid}
         quit_request = None
         if during_startup:
             version_pid = root / "version-pid"
             serve_pid = root / "serve-pid"
+            pid_files.update({"version check": version_pid, "serve core": serve_pid})
             version_release = root / "version-release"
             os.mkfifo(version_release)
             wrapper = root / "slow-core"
@@ -139,22 +150,23 @@ exit "$status"
             start_new_session=True,
         ) as shell:
             pid = None
-            tracked_pids.add(shell.pid)
+            observed = {shell.pid: "launching shell"}
             try:
                 pid = int(wait_for(
                     lambda: app_pid.exists() and app_pid.read_text().strip(), "missing app PID",
                 ))
                 ready_pid = version_pid if during_startup else pty_pid
-                session_pid = int(wait_for(
+                wait_for(
                     lambda: ready_pid.exists() and ready_pid.read_text().strip(),
                     "core version check or PTY did not start",
-                ))
+                )
                 tree = processes()
                 supervisor, = [child for child, parent in tree.items() if parent == pid]
                 core, = [child for child, parent in tree.items() if parent == supervisor]
-                children = {session_pid, core, supervisor}
-                tracked_pids.update({pid, *children})
+                observed.update({supervisor: "supervisor", core: "core during readiness check"})
 
+                if close_first:
+                    close_window(pid)
                 if platform_quit:
                     quit_request = quit_application(pid)
                     time.sleep(0.25)
@@ -178,28 +190,16 @@ exit "$status"
                     output, _ = shell.communicate(timeout=10)
                 except subprocess.TimeoutExpired:
                     running = processes()
-                    remaining = {tracked for tracked in {pid} | children if tracked in running}
-                    roles = {
-                        pid: "app",
-                        supervisor: "supervisor",
-                        core: "core during readiness check",
-                        session_pid: "version check" if during_startup else "PTY command",
-                    }
-                    if during_startup and serve_pid.exists():
-                        roles[int(serve_pid.read_text())] = "serve core"
+                    roles = collect_pid_roles(pid_files, observed)
+                    remaining = roles.keys() & running.keys()
                     raise AssertionError(
                         f"shell still waiting after shutdown, app alive: {pid in running}, "
-                        f"surviving tracked PIDs: {[(p, roles.get(p)) for p in remaining]}",
+                        f"surviving tracked PIDs: {[(p, roles[p]) for p in remaining]}",
                     ) from None
                 expected = 128 + signal if signal is not None else 0
                 if shell.returncode != expected or output.strip() != f"shell resumed: {expected}":
                     raise AssertionError(f"unexpected shell result: {output!r}")
-                if during_startup:
-                    for path in (pty_pid, serve_pid):
-                        if path.exists() and (text := path.read_text().strip()):
-                            children.add(int(text))
-                tracked_pids.update(children)
-                if remaining := ({pid} | children) & processes().keys():
+                if remaining := collect_pid_roles(pid_files, observed).keys() & processes().keys():
                     raise AssertionError(f"shutdown left processes alive: {remaining}")
                 phase = "during startup" if during_startup else "with a running PTY"
                 print(f"{phase}: {output.strip()} (app and dedicated processes exited)")
@@ -207,16 +207,7 @@ exit "$status"
                 if quit_request is not None and quit_request.poll() is None:
                     quit_request.terminate()
                     quit_request.wait(timeout=5)
-                for path in (app_pid, pty_pid):
-                    if path.exists():
-                        if text := path.read_text().strip():
-                            tracked_pids.add(int(text))
-                if during_startup:
-                    for path in (version_pid, serve_pid):
-                        if path.exists():
-                            if text := path.read_text().strip():
-                                tracked_pids.add(int(text))
-
+                tracked_pids = collect_pid_roles(pid_files, observed).keys()
                 alive = tracked_pids & processes().keys()
                 for survivor in alive:
                     try:
@@ -241,3 +232,4 @@ if __name__ == "__main__":
     check_shutdown(binary, during_startup=True)
     check_shutdown(binary, during_startup=True, platform_quit=True)
     check_shutdown(binary, during_startup=True, signal=SIGTERM)
+    check_shutdown(binary, during_startup=True, platform_quit=True, close_first=True)
