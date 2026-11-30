@@ -29,7 +29,14 @@ def close_window(pid):
         [
             "/usr/bin/osascript", "-e", f'''tell application "System Events"
     tell (first application process whose unix id is {pid})
-        click (first button of window 1 whose subrole is "AXCloseButton")
+        repeat 40 times
+            if exists window 1 then
+                click (first button of window 1 whose subrole is "AXCloseButton")
+                return
+            end if
+            delay 0.05
+        end repeat
+        error "uiterm window did not become available"
     end tell
 end tell
 ''',
@@ -54,18 +61,27 @@ def check_shutdown(binary, during_startup=False):
 
         app_pid = root / "app-pid"
         pty_pid = root / "pty-pid"
+        tracked_pids = set()
         if during_startup:
             version_pid = root / "version-pid"
+            serve_pid = root / "serve-pid"
+            version_release = root / "version-release"
+            os.mkfifo(version_release)
             wrapper = root / "slow-core"
             wrapper.write_text("""#!/bin/sh
 if [ "$1" = "--version" ]; then
     echo "$$" > "$UITERM_TEST_VERSION_PID"
-    /bin/sleep 3
+    IFS= read -r _ < "$UITERM_TEST_VERSION_RELEASE"
+fi
+if [ "$1" = "serve" ]; then
+    echo "$$" > "$UITERM_TEST_SERVE_PID"
 fi
 exec "$UITERM_TEST_REAL_CORE" "$@"
 """)
             wrapper.chmod(0o700)
             env["UITERM_TEST_VERSION_PID"] = str(version_pid)
+            env["UITERM_TEST_SERVE_PID"] = str(serve_pid)
+            env["UITERM_TEST_VERSION_RELEASE"] = str(version_release)
             env["UITERM_TEST_REAL_CORE"] = env["HERDR_CORE_BIN"]
             env["HERDR_CORE_BIN"] = str(wrapper)
 
@@ -87,6 +103,7 @@ exit "$status"
             start_new_session=True,
         ) as shell:
             pid = None
+            tracked_pids.add(shell.pid)
             try:
                 pid = int(wait_for(
                     lambda: app_pid.exists() and app_pid.read_text().strip(), "missing app PID",
@@ -100,8 +117,14 @@ exit "$status"
                 supervisor, = [child for child, parent in tree.items() if parent == pid]
                 core, = [child for child, parent in tree.items() if parent == supervisor]
                 children = {session_pid, core, supervisor}
+                tracked_pids.update({pid, *children})
 
                 close_window(pid)
+                if during_startup:
+                    if int(version_pid.read_text()) not in processes():
+                        raise AssertionError("close request missed the startup window")
+                    with version_release.open("w") as release:
+                        release.write("continue\n")
 
                 try:
                     output, _ = shell.communicate(timeout=10)
@@ -114,20 +137,38 @@ exit "$status"
                     raise AssertionError(f"unexpected shell result: {output!r}")
                 if during_startup and pty_pid.exists():
                     children.add(int(pty_pid.read_text()))
+                if during_startup and serve_pid.exists():
+                    children.add(int(serve_pid.read_text()))
+                tracked_pids.update(children)
                 if remaining := ({pid} | children) & processes().keys():
                     raise AssertionError(f"shutdown left processes alive: {remaining}")
                 phase = "during startup" if during_startup else "with a running PTY"
                 print(f"{phase}: {output.strip()} (app and dedicated processes exited)")
             finally:
-                if shell.poll() is None:
+                for path in (app_pid, pty_pid):
+                    if path.exists():
+                        tracked_pids.add(int(path.read_text()))
+                if during_startup:
+                    for path in (version_pid, serve_pid):
+                        if path.exists():
+                            tracked_pids.add(int(path.read_text()))
+
+                alive = tracked_pids & processes().keys()
+                for survivor in alive:
                     try:
-                        if processes().get(pid) == shell.pid:
-                            os.kill(pid, SIGTERM)
-                        shell.wait(timeout=20)
-                    except subprocess.TimeoutExpired:
-                        # This process group belongs only to the test's launching shell.
-                        os.killpg(shell.pid, SIGKILL)
-                        shell.wait()
+                        os.kill(survivor, SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                deadline = time.monotonic() + 2
+                while alive and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                    alive = tracked_pids & processes().keys()
+                for survivor in alive:
+                    try:
+                        os.kill(survivor, SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                shell.wait(timeout=5)
 
 
 if __name__ == "__main__":

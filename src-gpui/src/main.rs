@@ -15,7 +15,9 @@ mod renderer;
 mod settings;
 mod vt;
 
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use fonts::{
@@ -35,8 +37,8 @@ use gpui::{
     InputHandler, InspectorElementId, IntoElement, KeyBinding, KeyDownEvent, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render,
     ScrollWheelEvent, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle,
-    Window, WindowBounds, WindowOptions, actions, div, fill, hsla, point, prelude::*, px, rgb,
-    rgba, size,
+    WeakEntity, Window, WindowBounds, WindowOptions, actions, div, fill, hsla, point, prelude::*,
+    px, rgb, rgba, size,
 };
 use herdr::{
     CloseInfo, DirCleanupGuard, HerdrGuard, HerdrHandle, HerdrOutputStream, HerdrStartOptions,
@@ -96,6 +98,30 @@ fn install_signal_cleanup_watcher(
             _ = interrupt.recv() => libc::SIGINT,
         }
     }))
+}
+
+#[derive(Clone, Default)]
+struct ShutdownState {
+    views: Rc<RefCell<Vec<WeakEntity<LiveTerminalView>>>>,
+    tasks: Rc<RefCell<Vec<gpui::Task<()>>>>,
+    quitting: Rc<Cell<bool>>,
+}
+
+fn begin_shutdowns(cx: &mut App, state: &ShutdownState) {
+    let views = state.views.borrow().clone();
+    let mut tasks = Vec::new();
+    for view in views {
+        let result: gpui::Result<Option<gpui::Task<()>>> =
+            view.update(cx, |view, cx| view.start_shutdown(cx.background_executor()));
+        if let Ok(Some(task)) = result {
+            tasks.push(task);
+        }
+    }
+    state.tasks.borrow_mut().extend(tasks);
+}
+
+fn take_shutdowns(state: &ShutdownState) -> Vec<gpui::Task<()>> {
+    std::mem::take(&mut *state.tasks.borrow_mut())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -330,6 +356,8 @@ impl CliConfig {
 // ---------------------------------------------------------------------------
 
 struct LiveTerminalView {
+    shutdown_state: ShutdownState,
+    shutting_down: bool,
     config: CliConfig,
     focus_handle: FocusHandle,
     style: RenderStyleConfig,
@@ -368,10 +396,12 @@ impl LiveTerminalView {
         config: CliConfig,
         style: RenderStyleConfig,
         metrics: CellMetrics,
+        shutdown_state: ShutdownState,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut view = Self::new_idle(config, style, metrics, window, cx);
+        let mut view = Self::new_idle(config, style, metrics, shutdown_state.clone(), window, cx);
+        shutdown_state.views.borrow_mut().push(cx.weak_entity());
         view.start_session(false, cx);
 
         cx.observe_window_activation(window, |this, window, cx| {
@@ -395,18 +425,19 @@ impl LiveTerminalView {
         .detach();
 
         let view_weak = cx.weak_entity();
+        let close_shutdowns = shutdown_state.clone();
         window.on_window_should_close(cx, move |_window, cx| {
-            let _ = view_weak.update(cx, |this, cx| {
-                this.shutdown(cx);
-            });
+            if let Ok(Some(task)) =
+                view_weak.update(cx, |this, cx| this.start_shutdown(cx.background_executor()))
+            {
+                close_shutdowns.tasks.borrow_mut().push(task);
+            }
+            close_shutdowns
+                .views
+                .borrow_mut()
+                .retain(|view| view != &view_weak);
             true
         });
-
-        cx.on_app_quit(|this, cx| {
-            this.shutdown(cx);
-            std::future::ready(())
-        })
-        .detach();
 
         view
     }
@@ -415,6 +446,7 @@ impl LiveTerminalView {
         config: CliConfig,
         style: RenderStyleConfig,
         metrics: CellMetrics,
+        shutdown_state: ShutdownState,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -426,6 +458,8 @@ impl LiveTerminalView {
         let cache = RowShapeCache::new(config.render_mode);
 
         Self {
+            shutdown_state,
+            shutting_down: false,
             presented_ime_font: (style.fonts.regular.clone(), style.settings.font_size),
             config,
             focus_handle,
@@ -462,7 +496,7 @@ impl LiveTerminalView {
 
     fn start_session(&mut self, restarted: bool, cx: &mut Context<Self>) {
         self.mouse_presses.clear();
-        self.shutdown(cx);
+        self.shutdown_blocking(cx);
         self.session_closed = None;
         self.session_error = None;
         self.vt = VtTerminal::new(self.vt.cols(), self.vt.rows(), self.config.terminal)
@@ -727,7 +761,7 @@ impl LiveTerminalView {
         .detach();
     }
 
-    fn shutdown(&mut self, cx: &App) {
+    fn shutdown_blocking(&mut self, cx: &App) {
         self.startup_task = None;
         if let Some(worker) = self.startup_worker.take() {
             // Dropping an in-flight task does not wait for its synchronous core startup.
@@ -739,6 +773,29 @@ impl LiveTerminalView {
         if let Some(mut guard) = self.herdr_guard.take() {
             guard.stop_blocking();
         }
+    }
+
+    fn start_shutdown(&mut self, executor: &gpui::BackgroundExecutor) -> Option<gpui::Task<()>> {
+        if self.shutting_down {
+            return None;
+        }
+        self.shutting_down = true;
+        self.startup_task = None;
+        self._output_task = None;
+        self.herdr_handle = None;
+
+        let startup = self.startup_worker.take();
+        let mut guard = self.herdr_guard.take();
+        Some(executor.spawn(async move {
+            if let Some(startup) = startup
+                && let Ok((mut started, _, _)) = startup.await
+            {
+                started.stop_blocking();
+            }
+            if let Some(mut guard) = guard.take() {
+                guard.stop_blocking();
+            }
+        }))
     }
 
     fn send_user_bytes(&mut self, bytes: Vec<u8>) {
@@ -767,7 +824,9 @@ impl LiveTerminalView {
         ActionState {
             focused: self.focus_handle.is_focused(window) && window.is_window_active(),
             composing: self.ime.is_composing(),
-            starting: self.startup_task.is_some(),
+            starting: self.startup_task.is_some()
+                || self.shutting_down
+                || self.shutdown_state.quitting.get(),
             has_selection: self.vt.has_selection(),
             connected: self.herdr_handle.is_some(),
             reconnectable: self.herdr_guard.is_some()
@@ -846,8 +905,21 @@ impl LiveTerminalView {
             }
             #[cfg(target_os = "macos")]
             Quit => {
-                self.shutdown(cx);
-                cx.quit();
+                let shutdown_state = self.shutdown_state.clone();
+                if !shutdown_state.quitting.replace(true) {
+                    cx.spawn(async move |_this, cx| {
+                        let tasks = cx.update(|cx| {
+                            begin_shutdowns(cx, &shutdown_state);
+                            take_shutdowns(&shutdown_state)
+                        });
+                        let Ok(tasks) = tasks else { return };
+                        for task in tasks {
+                            task.await;
+                        }
+                        let _ = cx.update(|cx| cx.quit());
+                    })
+                    .detach();
+                }
             }
         }
         window.focus(&self.focus_handle);
@@ -2002,9 +2074,11 @@ fn main() {
         install_signal_cleanup_watcher(&signal_runtime).expect("install signal cleanup watcher");
 
     let started_at = Instant::now();
+    let shutdown_state = ShutdownState::default();
 
     Application::new().run(move |cx: &mut App| {
         let mut cfg = cfg;
+        let shutdown_state = shutdown_state.clone();
         if cfg!(target_os = "linux") || cfg.font.family.is_some() {
             let installed = cx.text_system().all_font_names();
             if let Some(family) = &mut cfg.font.family {
@@ -2035,9 +2109,20 @@ fn main() {
                 }
             })
             .detach();
+            let signal_shutdowns = shutdown_state.clone();
             cx.spawn(async move |cx| {
-                if let Ok(signal) = quit_signal.await {
+                if let Ok(signal) = quit_signal.await
+                    && !signal_shutdowns.quitting.replace(true)
+                {
                     exit_signal.set(Some(signal));
+                    let tasks = cx.update(|cx| {
+                        begin_shutdowns(cx, &signal_shutdowns);
+                        take_shutdowns(&signal_shutdowns)
+                    });
+                    let Ok(tasks) = tasks else { return };
+                    for task in tasks {
+                        task.await;
+                    }
                     let _ = cx.update(|cx| cx.quit());
                 }
             })
@@ -2045,9 +2130,17 @@ fn main() {
         }
 
         if cfg.mode == RunMode::LiveTerminal {
-            cx.on_window_closed(|cx| {
-                if cx.windows().is_empty() {
-                    cx.quit();
+            let last_window_shutdowns = shutdown_state.clone();
+            cx.on_window_closed(move |cx| {
+                if cx.windows().is_empty() && !last_window_shutdowns.quitting.replace(true) {
+                    let tasks = take_shutdowns(&last_window_shutdowns);
+                    cx.spawn(async move |cx| {
+                        for task in tasks {
+                            task.await;
+                        }
+                        let _ = cx.update(|cx| cx.quit());
+                    })
+                    .detach();
                 }
             })
             .detach();
@@ -2094,8 +2187,11 @@ fn main() {
         let cfg_clone = cfg.clone();
         match live_setup {
             Some((style, metrics)) => {
-                cx.open_window(window_opts, |window, cx| {
-                    cx.new(|cx| LiveTerminalView::new(cfg_clone, style, metrics, window, cx))
+                let live_shutdowns = shutdown_state.clone();
+                cx.open_window(window_opts, move |window, cx| {
+                    cx.new(|cx| {
+                        LiveTerminalView::new(cfg_clone, style, metrics, live_shutdowns, window, cx)
+                    })
                 })
                 .expect("open live GPUI terminal window");
             }
