@@ -5,7 +5,7 @@ description: "uiterm Phase 0 バックエンド・フロントエンド間 Tauri
 # uiterm Phase 0 IPC 通信仕様
 
 本ドキュメントは、Rust バックエンド（Tauri 2 + `herdr-core` アダプター）と TypeScript フロントエンド間の通信仕様を定義する。
-TypeScript 側の型定義・実装は [src/ipc/types.ts](../../src/ipc/types.ts)、[src/ipc/client.ts](../../src/ipc/client.ts)、モック実装は [src/ipc/mock.ts](../../src/ipc/mock.ts) に配置している。
+TypeScript 側の型定義・実装は [src/ipc/types.ts](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src/ipc/types.ts)、[src/ipc/client.ts](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src/ipc/client.ts)、モック実装は [src/ipc/mock.ts](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src/ipc/mock.ts) に配置している。
 
 ---
 
@@ -94,7 +94,7 @@ export interface IpcError {
 | `0x01` | `OUTPUT_FRAME_RESIZE` | `[cols: u16 LE][rows: u16 LE]` (4 bytes) | `resizeNotifications: true` 指定時に送信される。後続の `DATA` を処理する前に描画グリッドをリサイズすること。                                                 |
 | `0x02` | `OUTPUT_FRAME_CLOSE`  | UTF-8 JSON（省略可）                     | ストリーム終了通知。例: `{"reason":"exited","exit_code":0,"signal":null}`。                                                                                  |
 
-フロントエンドは `decodeOutputFrame(buffer: ArrayBuffer)`（[src/ipc/types.ts](../../src/ipc/types.ts)）でデコードできる。
+フロントエンドは `decodeOutputFrame(buffer: ArrayBuffer)`（[src/ipc/types.ts](https://github.com/suzuuuuu09/uiterm/blob/5ea6c3d53d22ae99479bb4589726f430e094a342/src/ipc/types.ts)）でデコードできる。
 
 ---
 

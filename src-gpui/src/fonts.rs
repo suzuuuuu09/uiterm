@@ -304,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn typography_rounds_at_the_same_precision_as_tauri() {
+    fn typography_clamps_and_rounds_font_size_and_line_height() {
         assert_eq!(clamp_font_size(70.0), 48.0);
         assert_eq!(clamp_font_size(14.26), 14.5);
         assert_eq!(clamp_line_height(0.5), 1.0);

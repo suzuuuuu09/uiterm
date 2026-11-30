@@ -50,6 +50,10 @@ Rustを主要言語とし、GUIとターミナル描画にGPUI、VT処理にネ�
 
 内蔵ブラウザはPost-MVPとし、`terminal-browser` は候補外とする。
 
+## 製品機能移植後の更新
+
+旧GUIは現行ツリーから削除した。削除前の参照点と比較手順は [開発手順](../development.md#旧tauri版との性能比較) に記録する。Phase 2は製品版の実機回帰と性能検証が終わるまで継続する。
+
 ## References
 
 - [ADR-0011: GPUI単一端末の共通Action API](0011-gpui-terminal-actions.md)

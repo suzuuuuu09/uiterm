@@ -1,10 +1,8 @@
 //! Phase 0 PoC: TypeScript config runtime over external Node.js + JSON-RPC over stdio.
 //!
 //! Node.js 24 LTS strips TypeScript types natively (no bundler/tsx required).
-//! Node.js is NOT bundled into the Tauri app; it is invoked from the user's PATH.
+//! The PoC test invokes Node.js from an absolute PATH entry.
 
-use crate::herdr::types::IpcError;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -12,39 +10,45 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-#[derive(Debug, Clone, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug)]
+pub struct WorkerError {
+    code: &'static str,
+    message: String,
+}
+
+impl WorkerError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for WorkerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{}] {}", self.code, self.message)
+    }
+}
+
 pub struct ConfigEvalParams {
     pub config_path: String,
-    #[cfg_attr(test, ts(optional = nullable))]
     pub action_name: Option<String>,
-    #[cfg_attr(test, ts(type = "unknown"))]
-    #[cfg_attr(test, ts(optional = nullable))]
     pub action_args: Option<Value>,
-    #[cfg_attr(test, ts(optional = nullable))]
     pub event_name: Option<String>,
-    #[cfg_attr(test, ts(type = "unknown"))]
-    #[cfg_attr(test, ts(optional = nullable))]
     pub event_payload: Option<Value>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "camelCase")]
 pub struct ConfigEvalResult {
-    #[cfg_attr(test, ts(type = "unknown"))]
     pub config: Value,
-    #[cfg_attr(test, ts(type = "unknown"))]
     pub action_result: Value,
-    #[cfg_attr(test, ts(type = "unknown"))]
     pub hook_result: Value,
     pub startup_ms: f64,
     pub rpc_ms: f64,
     pub worker_rss_bytes: Option<u64>,
 }
 
-pub struct ConfigWorker {
+struct ConfigWorker {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
@@ -52,7 +56,7 @@ pub struct ConfigWorker {
 }
 
 impl ConfigWorker {
-    pub async fn spawn(worker_script: &Path) -> Result<(Self, f64), IpcError> {
+    async fn spawn(worker_script: &Path) -> Result<(Self, f64), WorkerError> {
         let start = Instant::now();
         let path = std::env::var_os("PATH").unwrap_or_default();
         let node = std::env::split_paths(&path)
@@ -60,10 +64,9 @@ impl ConfigWorker {
             .map(|dir| dir.join("node"))
             .find(|path| path.is_file())
             .ok_or_else(|| {
-                IpcError::with_hint(
+                WorkerError::new(
                     "node_spawn_failed",
-                    "Node.js was not found in an absolute PATH entry",
-                    Some("Ensure Node.js 24 LTS is available in PATH".into()),
+                    "Ensure Node.js 24 LTS is available in an absolute PATH entry",
                 )
             })?;
         let mut child = Command::new(node)
@@ -76,21 +79,20 @@ impl ConfigWorker {
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| {
-                IpcError::with_hint(
+                WorkerError::new(
                     "node_spawn_failed",
-                    format!("failed to spawn external node: {e}"),
-                    Some("Ensure Node.js 24 LTS is available in PATH".into()),
+                    format!("failed to spawn external Node.js 24 LTS: {e}"),
                 )
             })?;
 
         let stdin = child
             .stdin
             .take()
-            .ok_or_else(|| IpcError::new("io_error", "missing worker stdin"))?;
+            .ok_or_else(|| WorkerError::new("io_error", "missing worker stdin"))?;
         let stdout = child
             .stdout
             .take()
-            .ok_or_else(|| IpcError::new("io_error", "missing worker stdout"))?;
+            .ok_or_else(|| WorkerError::new("io_error", "missing worker stdout"))?;
 
         let mut worker = Self {
             child,
@@ -105,7 +107,7 @@ impl ConfigWorker {
         Ok((worker, startup_ms))
     }
 
-    pub async fn call(&mut self, method: &str, params: Value) -> Result<Value, IpcError> {
+    async fn call(&mut self, method: &str, params: Value) -> Result<Value, WorkerError> {
         match tokio::time::timeout(Duration::from_secs(10), self.exchange(method, params)).await {
             Ok(Ok(val)) => Ok(val),
             Ok(Err(err)) => {
@@ -116,7 +118,7 @@ impl ConfigWorker {
             }
             Err(_) => {
                 let _ = self.child.start_kill();
-                Err(IpcError::new(
+                Err(WorkerError::new(
                     "config_timeout",
                     format!("Node worker did not answer {method}"),
                 ))
@@ -124,7 +126,7 @@ impl ConfigWorker {
         }
     }
 
-    async fn exchange(&mut self, method: &str, params: Value) -> Result<Value, IpcError> {
+    async fn exchange(&mut self, method: &str, params: Value) -> Result<Value, WorkerError> {
         const MAX_WORKER_REPLY_BYTES: u64 = 1024 * 1024;
         let id = self.next_id;
         self.next_id += 1;
@@ -136,26 +138,26 @@ impl ConfigWorker {
             "params": params,
         });
         let mut line = serde_json::to_string(&req)
-            .map_err(|e| IpcError::new("serialize_error", e.to_string()))?;
+            .map_err(|e| WorkerError::new("serialize_error", e.to_string()))?;
         line.push('\n');
 
         self.stdin
             .write_all(line.as_bytes())
             .await
-            .map_err(|e| IpcError::new("io_error", format!("worker write failed: {e}")))?;
+            .map_err(|e| WorkerError::new("io_error", format!("worker write failed: {e}")))?;
         self.stdin
             .flush()
             .await
-            .map_err(|e| IpcError::new("io_error", format!("worker flush failed: {e}")))?;
+            .map_err(|e| WorkerError::new("io_error", format!("worker flush failed: {e}")))?;
 
         let mut resp_line = String::new();
         let n = (&mut self.stdout)
             .take(MAX_WORKER_REPLY_BYTES)
             .read_line(&mut resp_line)
             .await
-            .map_err(|e| IpcError::new("io_error", format!("worker read failed: {e}")))?;
+            .map_err(|e| WorkerError::new("io_error", format!("worker read failed: {e}")))?;
         if n == 0 {
-            return Err(IpcError::new(
+            return Err(WorkerError::new(
                 "worker_exited",
                 "TypeScript config worker exited unexpectedly",
             ));
@@ -166,13 +168,13 @@ impl ConfigWorker {
             } else {
                 "incomplete worker reply".to_string()
             };
-            return Err(IpcError::new("protocol_error", detail));
+            return Err(WorkerError::new("protocol_error", detail));
         }
 
         let resp: Value = serde_json::from_str(&resp_line)
-            .map_err(|e| IpcError::new("protocol_error", format!("invalid worker JSON: {e}")))?;
+            .map_err(|e| WorkerError::new("protocol_error", format!("invalid worker JSON: {e}")))?;
         if resp["id"].as_u64() != Some(id) {
-            return Err(IpcError::new(
+            return Err(WorkerError::new(
                 "protocol_error",
                 "mismatched worker reply id",
             ));
@@ -182,12 +184,12 @@ impl ConfigWorker {
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("config worker error");
-            return Err(IpcError::new("config_error", msg));
+            return Err(WorkerError::new("config_error", msg));
         }
         Ok(resp.get("result").cloned().unwrap_or(Value::Null))
     }
 
-    pub async fn shutdown(mut self) -> Result<(), IpcError> {
+    async fn shutdown(mut self) -> Result<(), WorkerError> {
         let _ = self.call("shutdown", json!({})).await;
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), self.child.wait()).await;
         let _ = self.child.kill().await;
@@ -195,7 +197,7 @@ impl ConfigWorker {
     }
 }
 
-pub fn resolve_worker_script() -> PathBuf {
+fn resolve_worker_script() -> PathBuf {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     manifest_dir
         .parent()
@@ -203,7 +205,7 @@ pub fn resolve_worker_script() -> PathBuf {
         .join("poc/config-runtime/worker.mjs")
 }
 
-pub async fn eval_config_poc(params: ConfigEvalParams) -> Result<ConfigEvalResult, IpcError> {
+pub async fn eval_config_poc(params: ConfigEvalParams) -> Result<ConfigEvalResult, WorkerError> {
     let worker_script = resolve_worker_script();
     let (mut worker, startup_ms) = ConfigWorker::spawn(&worker_script).await?;
 

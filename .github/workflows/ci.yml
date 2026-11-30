@@ -40,7 +40,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.lock', 'src-gpui/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('src-gpui/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-
 
       - name: Prepare isolated test home and runtime directory
@@ -49,30 +49,21 @@ jobs:
           chmod 700 "$RUNNER_TEMP/uiterm-runtime"
 
       - name: Rustfmt
-        run: |
-          nix develop --no-write-lock-file --command cargo fmt --check --manifest-path src-tauri/Cargo.toml
-          nix develop .#gpui --no-write-lock-file --command cargo fmt --check --manifest-path src-gpui/Cargo.toml
+        run: nix develop --no-write-lock-file --command cargo fmt --check --manifest-path src-gpui/Cargo.toml
 
       - name: Clippy
-        run: |
-          nix develop --no-write-lock-file --command cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-          nix develop .#gpui --no-write-lock-file --command cargo clippy --locked --manifest-path src-gpui/Cargo.toml --all-targets -- -D warnings
+        run: nix develop --no-write-lock-file --command cargo clippy --locked --manifest-path src-gpui/Cargo.toml --all-targets -- -D warnings
 
       - name: Rust tests
         env:
           HOME: ${{ runner.temp }}/uiterm-home
           XDG_RUNTIME_DIR: ${{ runner.temp }}/uiterm-runtime
-        run: |
-          nix develop --no-write-lock-file --command cargo test --locked --manifest-path src-tauri/Cargo.toml
-          nix develop .#gpui --no-write-lock-file --command cargo test --locked --manifest-path src-gpui/Cargo.toml
-
-      - name: Build Tauri backend
-        run: nix develop --no-write-lock-file --command cargo build --locked --manifest-path src-tauri/Cargo.toml
+        run: nix develop --no-write-lock-file --command cargo test --locked --manifest-path src-gpui/Cargo.toml
 
       - name: Build GPUI product
         run: |
-          nix develop .#gpui --no-write-lock-file --command cargo build --locked --manifest-path src-gpui/Cargo.toml
-          nix develop .#gpui --no-write-lock-file --command cargo build --locked --release --manifest-path src-gpui/Cargo.toml
+          nix develop --no-write-lock-file --command cargo build --locked --manifest-path src-gpui/Cargo.toml
+          nix develop --no-write-lock-file --command cargo build --locked --release --manifest-path src-gpui/Cargo.toml
 
   typescript-and-flake:
     name: TypeScript and Nix evaluation
@@ -98,17 +89,8 @@ jobs:
       - name: Evaluate every Flake system
         run: nix flake check --no-build --all-systems --no-write-lock-file
 
-      - name: Install frontend dependencies
+      - name: Install TypeScript compiler
         run: nix develop --no-write-lock-file --command pnpm install --frozen-lockfile
-
-      - name: Vite+ check
-        run: nix develop --no-write-lock-file --command pnpm check
 
       - name: TypeScript typecheck
         run: nix develop --no-write-lock-file --command pnpm typecheck
-
-      - name: Vite+ tests
-        run: nix develop --no-write-lock-file --command pnpm test
-
-      - name: Vite+ build
-        run: nix develop --no-write-lock-file --command pnpm build

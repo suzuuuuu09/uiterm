@@ -1,8 +1,5 @@
 node_modules/
-dist/
 target/
-src-tauri/gen/schemas/
-.uiterm-poc-state/
 *.log
 .DS_Store
 .direnv/

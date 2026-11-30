@@ -35,6 +35,10 @@ unicode-width = "0.2"
 [dev-dependencies]
 gpui = { version = "0.2.2", features = ["test-support"] }
 
+[[test]]
+name = "config_runtime"
+path = "../poc/config-runtime/smoke.rs"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

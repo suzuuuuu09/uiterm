@@ -13,7 +13,6 @@ import sys
 import time
 
 
-WEBKIT = {"com.apple.WebKit.WebContent", "com.apple.WebKit.GPU", "com.apple.WebKit.Networking"}
 STAGES = ("idle-1", "idle-5", "idle-10", "burst", "soak", "post-close")
 
 
@@ -175,7 +174,7 @@ def measure(args):
         "executable_logical_bytes": logical_size(executable),
         "extra_logical_bytes": {str(item): logical_size(item) for item in args.extra},
         "launch_label": args.label, "stage": args.stage, "condition": args.condition,
-        "attribution": "root/descendant + explicit roots + isolated socket + optional WebKit delta",
+        "attribution": "root/descendant + explicit roots + isolated socket",
     }), flush=True)
     core_sockets_before_launch = private_core_sockets()
     if args.pid is None:
@@ -221,11 +220,7 @@ def measure(args):
                 selected_socket = candidates.pop()
         core_roots = socket_roots(selected_socket)
         roots = {pid, *args.include} | core_roots
-        webkit = {
-            child for child, row in rows.items()
-            if Path(row["binary"]).name in WEBKIT and child not in apps
-        } if args.webkit_delta else set()
-        selected = process_ids(rows, roots | webkit)
+        selected = process_ids(rows, roots)
         if args.stage == "post-close" and ids_seen:
             survivors = {
                 child for child, row in rows.items()
@@ -245,7 +240,7 @@ def measure(args):
             "rss_sum_kib": sum(rows[child]["rss_kib"] for child in selected),
             "cpu_percent_sum_ps": sum(rows[child]["cpu_percent"] for child in selected),
             "footprint_summary_bytes": summary, "footprint_status": footprint_error,
-            "pid_identity_count": len(ids_seen), "webkit_delta_pids": sorted(webkit),
+            "pid_identity_count": len(ids_seen),
             "core_socket": str(selected_socket) if selected_socket else None,
             "core_socket_pids": sorted(core_roots),
             "absent_explicit_roots": sorted(set(args.include) - rows.keys()),
@@ -288,7 +283,6 @@ def main():
     sample.add_argument("--app-arg", action="append", default=[])
     sample.add_argument("--include", action="append", type=int, default=[])
     sample.add_argument("--core-socket", help="Socket path, or auto for a newly launched uiterm only")
-    sample.add_argument("--webkit-delta", action="store_true")
     sample.add_argument("--extra", action="append", type=lambda path: Path(path).resolve(strict=True), default=[])
     sample.add_argument("--stage", choices=STAGES)
     sample.add_argument("--condition", required=True, help="record the build, terminal size, shell, and visibility")
@@ -304,8 +298,8 @@ def main():
     else:
         if sys.platform != "darwin":
             sample.error("アプリ計測には macOS が必要です。")
-        if (args.webkit_delta or args.core_socket == "auto") and args.pid is not None:
-            sample.error("WebKit の差分検出とソケットの自動検出には起動前の一覧が必要です。")
+        if args.core_socket == "auto" and args.pid is not None:
+            sample.error("ソケットの自動検出には起動前の一覧が必要です。")
         if args.seconds <= 0 or args.interval <= 0:
             sample.error("計測時間と間隔は正の数を指定してください。")
         if args.binary is not None and (not args.binary.is_file() or not os.access(args.binary, os.X_OK)):

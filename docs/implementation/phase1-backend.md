@@ -19,7 +19,7 @@ Commandsは端末の作成・操作、出力の消費通知、接続状態と購
 
 切断後は `core_reconnect` の後に購読を作成し直し、新しい `seq` とスナップショットで状態を作り直す。`missed` を受けた場合もイベントに含まれるスナップショットを使う。端末の生存を確認し、新しいattach IDでアタッチしてリペイントを受け取る。旧attach IDや購読IDを再利用しない。タイムアウトした作成・終了の成否は確定しないため、端末一覧で照合してから次の操作を決める。
 
-Rustが所有するJSON DTOの生成先は [src-tauri/bindings/ipc.ts](../../src-tauri/bindings/ipc.ts)。ts-rsはテスト依存で、通常の `cargo test` が再生成結果とファイルの一致を検査する。DTO変更と生成物を同じ変更に含める。
+Rustが所有するJSON DTOの生成先は [src-tauri/bindings/ipc.ts](https://github.com/suzuuuuu09/uiterm/blob/261aee68d1acde92f65a777f799c2517d698d329/src-tauri/bindings/ipc.ts)。ts-rsはテスト依存で、通常の `cargo test` が再生成結果とファイルの一致を検査する。DTO変更と生成物を同じ変更に含める。
 
 ```sh
 nix develop --no-write-lock-file --command env UITERM_UPDATE_BINDINGS=1 \
