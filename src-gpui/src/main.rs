@@ -6,14 +6,11 @@ mod fonts;
 
 use actions::{ActionMessage, ActionState, TerminalAction};
 use diagnostics::GpuiPocView;
-mod herdr;
+pub(crate) use uiterm::{herdr, os, settings, vt};
 mod ime;
 mod input;
 mod locale;
-mod os;
 mod renderer;
-mod settings;
-mod vt;
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;

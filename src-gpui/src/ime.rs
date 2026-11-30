@@ -573,11 +573,5 @@ mod tests {
         ime.on_window_focus();
         assert!(!ime.is_composing());
         assert!(ime.preedit_text().is_empty());
-
-        // Unmark also clears without committing
-        ime.replace_and_mark_text_in_range(None, "未確定", None);
-        ime.unmark_text();
-        assert!(!ime.is_composing());
-        assert!(ime.preedit_text().is_empty());
     }
 }

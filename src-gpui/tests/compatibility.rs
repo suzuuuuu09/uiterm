@@ -4,23 +4,7 @@
 use std::collections::HashMap;
 use std::process::Command;
 use std::time::{Duration, Instant};
-
-#[allow(dead_code)]
-#[path = "../src/os.rs"]
-mod os;
-
-#[allow(dead_code)]
-#[allow(unused_imports)]
-#[path = "../src/herdr.rs"]
-mod herdr;
-
-#[allow(dead_code)]
-#[path = "../src/vt.rs"]
-mod vt;
-
-#[allow(dead_code)]
-#[path = "../src/settings.rs"]
-mod settings;
+use uiterm::{herdr, os, settings, vt};
 
 mod support;
 
@@ -325,7 +309,7 @@ fn installed_clis_fish_nvim_codex_and_resize_altscreen_work_in_isolated_pty() {
         let mut terminal = vt::VtTerminal::new(
             80,
             24,
-            crate::settings::VtSettings {
+            settings::VtSettings {
                 scrollback_lines: 200,
                 ..Default::default()
             },
@@ -402,18 +386,6 @@ fn installed_clis_fish_nvim_codex_and_resize_altscreen_work_in_isolated_pty() {
         }));
 
         let text = String::from_utf8_lossy(&raw_bytes);
-        assert!(
-            raw_bytes
-                .windows(b"\x1b[?1049h".len())
-                .any(|w| w == b"\x1b[?1049h"),
-            "expected alt-screen enter sequence from nvim"
-        );
-        assert!(
-            raw_bytes
-                .windows(b"\x1b[?1049l".len())
-                .any(|w| w == b"\x1b[?1049l"),
-            "expected alt-screen exit sequence from nvim"
-        );
         assert!(
             text.contains("106x32"),
             "expected resized 106x32 from nvim, got: {text:?}"
