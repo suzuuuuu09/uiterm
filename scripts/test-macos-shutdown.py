@@ -104,6 +104,10 @@ def check_shutdown(
             path.mkdir(mode=0o700)
             env[name] = str(path)
 
+        stderr_path = root / "app-stderr"
+        if platform_quit:
+            env["UITERM_TEST_SHUTDOWN_TRACE"] = "1"
+
         app_pid = root / "app-pid"
         pty_pid = root / "pty-pid"
         pid_files = {"app": app_pid, "PTY command": pty_pid}
@@ -131,7 +135,7 @@ exec "$UITERM_TEST_REAL_CORE" "$@"
             env["UITERM_TEST_REAL_CORE"] = env["HERDR_CORE_BIN"]
             env["HERDR_CORE_BIN"] = str(wrapper)
 
-        with subprocess.Popen(
+        with stderr_path.open("w") as app_stderr, subprocess.Popen(
             [
                 "/bin/sh", "-c", """
 /bin/sh -c 'echo "$$" > "$1"; shift; exec "$@"' sh "$@"
@@ -145,6 +149,7 @@ exit "$status"
             ],
             env=env,
             stdout=subprocess.PIPE,
+            stderr=app_stderr if platform_quit else None,
             text=True,
             start_new_session=True,
         ) as shell:
@@ -164,12 +169,19 @@ exit "$status"
                 core, = [child for child, parent in tree.items() if parent == supervisor]
                 observed.update({supervisor: "supervisor", core: "core during readiness check"})
 
-                if close_first:
+                if close_first or not platform_quit:
                     close_window(pid)
+                if close_first:
+                    wait_for(
+                        lambda: "uiterm: app shutdown wait\n" in stderr_path.read_text(),
+                        "app did not enter its shutdown wait before platform quit",
+                    )
                 if platform_quit:
                     quit_application(pid)
-                else:
-                    close_window(pid)
+                    wait_for(
+                        lambda: "uiterm: platform shutdown wait\n" in stderr_path.read_text(),
+                        "platform quit callback did not enter its shutdown wait",
+                    )
 
                 if during_startup:
                     if int(version_pid.read_text()) not in processes():

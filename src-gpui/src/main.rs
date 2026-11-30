@@ -129,9 +129,16 @@ impl ShutdownState {
         }
     }
 
-    fn wait(&self) -> impl Future<Output = ()> + use<> {
+    fn wait(&self, phase: &'static str) -> impl Future<Output = ()> + use<> {
         let completions = self.completions.borrow().clone();
         async move {
+            if std::env::var_os("UITERM_TEST_SHUTDOWN_TRACE").is_some()
+                && completions
+                    .iter()
+                    .any(|completion| completion.has_changed().is_ok())
+            {
+                eprintln!("uiterm: {phase} shutdown wait");
+            }
             for mut completion in completions {
                 let _ = completion.changed().await;
             }
@@ -146,7 +153,7 @@ impl ShutdownState {
         let state = self.clone();
         cx.defer(move |cx| {
             state.begin(cx);
-            let stopped = state.wait();
+            let stopped = state.wait("app");
             cx.spawn(async move |cx| {
                 stopped.await;
                 let _ = cx.update(|cx| cx.quit());
@@ -2120,7 +2127,8 @@ fn main() {
             quit_shutdowns.begin(cx);
 
             // GPUI gives quit futures only 100ms, so wait before returning one.
-            cx.background_executor().block(quit_shutdowns.wait());
+            cx.background_executor()
+                .block(quit_shutdowns.wait("platform"));
             let signal = exit_signal.load(Ordering::Relaxed);
             async move {
                 if signal != 0 {
@@ -2216,16 +2224,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn platform_quit_waits_for_shutdown_already_requested_by_the_app() {
+    fn shutdown_completion_can_be_awaited_by_two_waiters() {
         let state = ShutdownState::default();
         let (done, completion) = tokio::sync::watch::channel(());
         state.completions.borrow_mut().push(completion);
 
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        let mut app_wait = std::pin::pin!(state.wait());
+        let mut app_wait = std::pin::pin!(state.wait("app"));
         assert!(app_wait.as_mut().poll(&mut cx).is_pending());
 
-        let mut platform_wait = std::pin::pin!(state.wait());
+        let mut platform_wait = std::pin::pin!(state.wait("platform"));
         assert!(platform_wait.as_mut().poll(&mut cx).is_pending());
 
         drop(done);
