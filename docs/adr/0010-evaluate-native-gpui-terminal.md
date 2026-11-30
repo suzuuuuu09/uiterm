@@ -40,11 +40,11 @@ Rustを主要言語とし、GUIとターミナル描画にGPUI、VT処理にネ�
 
 ## Consequences
 
-製品版への移行、回帰検証、旧GUIの整理は [ロードマップ](../plan/roadmap.md#phase-2--ターミナル未完了gpui移行) に従う。採用時点ではGPUIは独立したPoCで、Tauri版は比較基準として残る。Phase 2の完了は製品版で判定する。
+製品版への移行、回帰検証、旧GUIの整理は [ロードマップ](../plan/roadmap.md#phase-2--ターミナル完了) に従う。採用時点ではGPUIは独立したPoCで、Tauri版は比較基準として残した。Phase 2の完了は製品版で判定する。
 
 次の項目は採用決定後の残課題とする。
 
-- NixOS / Hyprland実機でのネイティブWayland、描画、Fcitx5の検証。[MVP完成条件](../plan/mvp.md#完成条件) に含める。
+- NixOS / Hyprland実機でのネイティブWayland、描画、Fcitx5の検証。[Phase 6](../plan/roadmap.md#phase-6--mvp完成) の残課題とし、[MVP完成条件](../plan/mvp.md#完成条件) に含める。
 - 可視ウィンドウのアイドル時CPU使用率とGPUIの表示同期通知。計測条件と調査結果はPoCレポートの§4.3を参照する。
 - GPUI PoCの依存 `grid 0.18.0` は、GPUI 0.2.2から使うTaffy 0.9.0経由で入る。Taffy 0.9.0は`grid 0.18.0`を要求し、脆弱性の対象は`grid 0.17.0`以上1.0.1未満であるため、修正版への直接更新はできない。GPUI / Taffy側の互換更新を追い、製品移行前に更新可否と回帰を確認する。移行時は外部入力から任意のグリッド寸法を渡さないよう、サイズを境界で検証する。
 
@@ -52,7 +52,9 @@ Rustを主要言語とし、GUIとターミナル描画にGPUI、VT処理にネ�
 
 ## 製品機能移植後の更新
 
-旧GUIは現行ツリーから削除した。削除前の参照点と比較手順は [開発手順](../development.md#旧tauri版との性能比較) に記録する。Phase 2は製品版の実機回帰と性能検証が終わるまで継続する。
+旧GUIは現行ツリーから削除した。削除前の参照点と比較手順は [開発手順](../development.md#旧tauri版との性能比較) を参照。
+
+PR #25のPTY起動修正を含む製品版の実装と検証結果をもってPhase 2を完了とし、Phase 3に着手できる状態とする。macOS実IMEの再検証、NixOS / Hyprland実機検証、追加性能比較はPhase 6で行う。[完了判定](../implementation/phase2-final-performance.md#phase-2の完了判定)
 
 ## References
 

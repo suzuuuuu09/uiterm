@@ -6,8 +6,8 @@
 | -------------------- | ---------------------------------------------- |
 | 0 技術検証           | 完了                                           |
 | 1 基盤構築           | 完了                                           |
-| 2 ターミナル         | 未完了。製品版の実機回帰と性能検証が必要       |
-| 3 ワークスペース     | Phase 2完了まで保留                            |
+| 2 ターミナル         | 完了                                           |
+| 3 ワークスペース     | 着手可能                                       |
 | 4 カスタマイズ       | 未着手。設定ランタイムのPoCあり                |
 | 5 AIエージェント管理 | 未着手                                         |
 | 6 MVP                | 未完成                                         |
@@ -21,12 +21,12 @@
 - GPUI PoCはPR #4でマージ済み。アイドル負荷の調査記録はPR #5、ビルド・テスト用CIはPR #6、PoCの未使用コード整理はPR #7でマージ済み。PoCのソースと計測結果は移行前のコミットで参照できる。
 - 旧Tauri版の統合修正 `5b5a6c4` の自動検証とmacOS隔離検証はローカルの報告。mainの実装・検証結果とは区別する。
 
-## 検証状況と次の作業
+## Phase 2の完了判定
 
-採用判断に使った性能測定、自動テスト、ユーザーのmacOS実機検証の範囲は [ADR-0010の採用根拠](adr/0010-evaluate-native-gpui-terminal.md#採用根拠) を参照。PoCで得た結果を製品版の合格条件には流用せず、製品移行後に回帰検証する。
+GPUIへの製品移行と単一端末の共通Action APIの移植を完了した。製品版の回帰検証で見つかったバースト診断の停止と受信量不足の誤判定をPR #22で修正した。ユーザーのmacOS手動回帰で報告された終了不具合はPR #23で修正し、最後のウィンドウを閉じると起動元のシェルに制御が戻ることを確認した。[バースト診断の修正](implementation/phase2-gpui.md#大量出力時の計測停止と出力欠落)・[終了不具合の修正](implementation/phase2-gpui.md#最後のウィンドウを閉じたときの終了)
 
-PR #20マージ後の `origin/main`（`e281816`）でRust検証・テスト・リリースビルドとGitHub Actionsが成功した。入力遅延の増加、バースト計測の不安定さ、三者の同条件比較不足、macOS実機操作が残るためPhase 2は未完了とする。[最終回帰検証](implementation/phase2-gpui.md#pr-20基準の最終回帰検証2026-11-30) を参照。NixOS / Hyprland実機検証、アイドル時CPUと表示同期通知、`grid` の上流対応は [ADR-0010の残課題](adr/0010-evaluate-native-gpui-terminal.md#consequences) で管理する。
+PR #24のmacOS性能検証で見つかった約5秒のPTY起動遅延をPR #25で修正し、mainにマージした（`d23e498`）。専用supervisorはTokioランタイムの生成前に `SIGCHLD` のブロックを解除する。macOSの同条件比較では、PTY準備に5秒以上かかった試行が24回中10回から0回に減り、p95は5,280.21 msから254.40 msに短縮した。[PTY起動遅延の修正と測定結果](implementation/phase2-final-performance.md#pty起動遅延の修正)
 
-`09d440c` を基準に、バースト診断の停止と出力不足の誤判定を再現した。不可視時に描画が止まると期限が判定されず、herdr-coreの滞留上限で中間出力が落ちても末尾マーカーが届く場合があった。診断に描画から独立した期限と最低受信量の判定を追加した。可視状態の修正前後のバーストは各5回完走し、過去に観測した入力遅延の増加は再測定で再現しなかった。[大量出力時の計測停止と出力欠落](implementation/phase2-gpui.md#大量出力時の計測停止と出力欠落)
+PR #25ではRustの通常テスト115件とignoredテスト2件、macOS終了回帰6件が成功した。セッション復旧とIMEの自動テストも通過した。描画診断では修正前後の3組で回帰を確認しなかった。PRの最終コミットではmacOS・LinuxのRust CIとTypeScript・Nix評価が成功した。[最終性能検証](implementation/phase2-final-performance.md#終了セッション描画の回帰検証)・[PR #25](https://github.com/suzuuuuu09/uiterm/pull/25)
 
-ユーザーのmacOS手動回帰検証では、ウィンドウを閉じても起動元のシェルに制御が戻らなかった。他の手動検証項目で問題の報告はなかった。修正と再検証は [最後のウィンドウを閉じたときの終了](implementation/phase2-gpui.md#最後のウィンドウを閉じたときの終了) を参照。Phase 2の残課題は、macOS GUI・IMEの製品版検証、三者の同条件性能比較、NixOS / Hyprland実機検証。
+以上の製品版の実装と検証結果をもってPhase 2を完了とし、[Phase 3](plan/roadmap.md#phase-3--ワークスペース) に着手できる状態とする。macOS実IMEの再検証、NixOS / Hyprland実機検証、追加性能比較は [Phase 6の残課題](plan/roadmap.md#phase-6--mvp完成) とする。アイドル時CPUと表示同期通知、`grid` の上流対応は [ADR-0010](adr/0010-evaluate-native-gpui-terminal.md#consequences) を参照。

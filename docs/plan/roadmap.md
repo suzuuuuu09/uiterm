@@ -6,20 +6,20 @@ description: "uitermの開発ロードマップをまとめる"
 
 Tauri版でIPC、herdr-core連携、共通操作API、外部Node.jsによる設定実行方式を検証した。当時の実装と検証結果は [PoC検証](../poc/validation.md)、[Phase 1 Rust](../implementation/phase1-backend.md)、[Phase 1 TypeScript](../implementation/phase1-frontend.md) を参照。
 
-## Phase 2 — ターミナル（未完了・GPUI移行）
+## Phase 2 — ターミナル（完了）
 
 [ADR-0010](../adr/0010-evaluate-native-gpui-terminal.md) による技術選定は完了した。製品実装の現状は [開発状況](../status.md) を参照。
 
 1. GPUIの製品起動経路と端末機能を `src-gpui` に移し、herdr-coreの接続・監視・出力制御・再同期とIUTF8対応を継承した。[実装・検証記録](../implementation/phase2-gpui.md) を参照。
 2. [内部端末設定](../implementation/phase2-gpui.md#内部端末設定)と[共通Action API](../implementation/phase2-gpui.md#共通action-api)をRust側へ移した。設定・拡張向けのTypeScriptと外部Node.jsの境界を維持し、製品向けの設定APIはPhase 4で扱う。
-3. 製品版で自動テストとmacOS実機の回帰検証を行う。IME、Nerd Font、文字幅、スクロール、選択・クリップボード、リサイズ、fish・Neovim・Codexの対話動作を確認し、必要に応じて[削除前の版](../development.md#旧tauri版との性能比較)と性能を比較する。
-4. 製品機能の移植後、Tauri・React・Zustand・wtermのGUI実装と依存関係を現行ツリーから削除した。回帰検証は継続する。
+3. 製品版の自動テストとmacOSの回帰検証を実施した。終了とPTY起動の不具合を修正し、修正後の結果を [最終性能検証](../implementation/phase2-final-performance.md#phase-2の完了判定) に記録した。
+4. 製品機能の移植後、Tauri・React・Zustand・wtermのGUI実装と依存関係を現行ツリーから削除した。
 
-製品版の端末機能と回帰検証を満たしてからPhase 3へ進む。NixOS / Hyprland実機検証と30分の連続利用時のメモリ測定はPhase 6で確認する。
+macOS実IMEの再検証、NixOS / Hyprland実機検証、追加性能比較は [Phase 6](#phase-6--mvp完成) で行う。
 
 ## Phase 3 — ワークスペース
 
-複数のプロジェクトを並行して管理できる環境を構築する。
+着手可能。複数のプロジェクトを並行して管理できる環境を構築する。
 
 - [ ] Window → Workspace → Tab の階層構造
 - [ ] ワークスペースの作成・切り替え・削除
@@ -66,12 +66,12 @@ TypeScriptによる設定・拡張を実現する。
 - [ ] 日本語・英語のUI表示
 - [ ] macOSでの動作確認
 - [ ] NixOS / Hyprland実機でのネイティブWayland動作確認（ビルド・描画・Fcitx5・終了処理）
-- [ ] 日本語入力の実機テスト
+- [ ] macOS実IMEの再検証（日本語の合成・確定・取消、候補位置とフォーカス復帰）
 - [ ] メモリ・CPU使用量の最適化
 - [ ] ディスク容量の最適化
 - [ ] 起動時間の最適化
 - [ ] 30分の連続利用時の安定性とメモリ使用量の確認
-- [ ] Ghostty・Herdrとの性能比較
+- [ ] 追加性能比較（Ghostty・Herdrとの同条件比較、必要に応じて [旧Tauri版](../development.md#旧tauri版との性能比較) を参照）
 - [ ] ビルド・パッケージ化
 - [ ] ドキュメントの整備
 - [ ] 日常的な開発環境としての利用

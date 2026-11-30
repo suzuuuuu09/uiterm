@@ -6,7 +6,7 @@ CLIの自由度とGUIの利便性を両立する、日本語環境とキーボ�
 
 ## 開発状況
 
-開発中。Phase 0・1を完了し、Phase 2は製品版の回帰検証が残っている。MVPは未完成で、macOS Apple SiliconとNixOS / Hyprland（ネイティブWayland）を対象とする。Linux実機検証は未完了。
+Phase 0〜2が完了し、Phase 3のワークスペース開発に着手できる。MVPは開発中で、macOS Apple SiliconとNixOS / Hyprland（ネイティブWayland）を対象とする。macOS実IMEの再検証、NixOS / Hyprland実機検証、追加性能比較は [Phase 6](docs/plan/roadmap.md#phase-6--mvp完成) で行う。
 
 製品版はRust、GPUI、ネイティブ版libghostty-vt、herdr-coreを使う。TypeScriptによる設定・拡張は外部Node.jsで実行する方針で、現在はPoCで検証できる。製品の端末は `src-gpui` にある。[ADR-0010](docs/adr/0010-evaluate-native-gpui-terminal.md) を参照。
 

@@ -22,6 +22,6 @@ GPUI Actionを型付きのRust列挙型で定義し、ツールバーとウィ�
 
 ## Consequences
 
-Phase 3のワークスペース・タブ・ペインのレイアウトと、Phase 4の公開CLI、動的登録、設定・フックからの呼び出し、Nodeワーカー契約は保留する。GPUIのテスト機能で実際のAction配送を検証するため、開発時依存としてGPUIの `test-support` を有効にする。製品のGPUIバージョンと既存の入力・通信プロトコルは維持する。
+ワークスペース・タブ・ペインのレイアウトは [Phase 3](../plan/roadmap.md#phase-3--ワークスペース) で扱う。公開CLI、動的登録、設定・フックからの呼び出し、Nodeワーカー契約はPhase 4で扱う。GPUIのテスト機能で実際のAction配送を検証するため、開発時依存としてGPUIの `test-support` を有効にする。製品のGPUIバージョンと既存の入力・通信プロトコルは維持する。
 
 検証結果は [Phase 2 GPUI実装レポート](../implementation/phase2-gpui.md#共通action-api) を参照。

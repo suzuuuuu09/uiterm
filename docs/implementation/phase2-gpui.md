@@ -1,5 +1,7 @@
 # Phase 2 GPUI製品移行
 
+以下は各検証時点の実装と判定の記録。PR #25マージ後の状態は [Phase 2の完了判定](phase2-final-performance.md#phase-2の完了判定) を参照。
+
 基準は移行前のmain `0d34b0a`。Tauri版は比較基準として引き続き起動できる。Phase 2は未完了。
 
 | パス                                                      | 責務                                                                      |
