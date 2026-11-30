@@ -40,7 +40,7 @@ use gpui::{
 };
 use herdr::{
     CloseInfo, DirCleanupGuard, HerdrGuard, HerdrHandle, HerdrOutputStream, HerdrStartOptions,
-    SessionOutput,
+    HerdrStartupResult, SessionOutput,
 };
 use ime::{ImeBuffer, TerminalImeState};
 use input::{KeyDispatchDecision, classify_keydown};
@@ -358,6 +358,7 @@ struct LiveTerminalView {
     last_ime_anchor: Option<Bounds<Pixels>>,
     last_ime_overlay: Option<(Bounds<Pixels>, ShapedLine)>,
     scroll_px_accum: f32,
+    startup_worker: Option<gpui::Task<HerdrStartupResult>>,
     startup_task: Option<gpui::Task<()>>,
     _output_task: Option<gpui::Task<()>>,
 }
@@ -395,14 +396,14 @@ impl LiveTerminalView {
 
         let view_weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_window, cx| {
-            let _ = view_weak.update(cx, |this, _| {
-                this.shutdown();
+            let _ = view_weak.update(cx, |this, cx| {
+                this.shutdown(cx);
             });
             true
         });
 
-        cx.on_app_quit(|this, _cx| {
-            this.shutdown();
+        cx.on_app_quit(|this, cx| {
+            this.shutdown(cx);
             std::future::ready(())
         })
         .detach();
@@ -453,6 +454,7 @@ impl LiveTerminalView {
             last_ime_anchor: None,
             last_ime_overlay: None,
             scroll_px_accum: 0.0,
+            startup_worker: None,
             startup_task: None,
             _output_task: None,
         }
@@ -460,7 +462,7 @@ impl LiveTerminalView {
 
     fn start_session(&mut self, restarted: bool, cx: &mut Context<Self>) {
         self.mouse_presses.clear();
-        self.shutdown();
+        self.shutdown(cx);
         self.session_closed = None;
         self.session_error = None;
         self.vt = VtTerminal::new(self.vt.cols(), self.vt.rows(), self.config.terminal)
@@ -486,13 +488,17 @@ impl LiveTerminalView {
             wrap_iutf8: self.config.wrap_iutf8,
         };
 
-        let startup = cx
-            .background_executor()
-            .spawn(async move { HerdrGuard::start_live(opts) });
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        self.startup_worker = Some(cx.background_executor().spawn(async move {
+            let result = HerdrGuard::start_live(opts);
+            let _ = ready_tx.send(());
+            result
+        }));
         self.startup_task = Some(cx.spawn(async move |this, cx| {
-            let result = startup.await;
+            let _ = ready_rx.await;
             let _ = this.update(cx, |view, cx| {
                 view.startup_task = None;
+                let result = cx.background_executor().block(view.startup_worker.take().unwrap());
                 match result {
                     Ok((guard, handle, stream)) => {
                         view.herdr_guard = Some(guard);
@@ -721,8 +727,13 @@ impl LiveTerminalView {
         .detach();
     }
 
-    fn shutdown(&mut self) {
+    fn shutdown(&mut self, cx: &App) {
         self.startup_task = None;
+        if let Some(worker) = self.startup_worker.take() {
+            // Dropping an in-flight task does not wait for its synchronous core startup.
+            drop(cx.background_executor().block(worker));
+        }
+
         self._output_task = None;
         self.herdr_handle = None;
         if let Some(mut guard) = self.herdr_guard.take() {
@@ -835,7 +846,7 @@ impl LiveTerminalView {
             }
             #[cfg(target_os = "macos")]
             Quit => {
-                self.shutdown();
+                self.shutdown(cx);
                 cx.quit();
             }
         }
@@ -2034,6 +2045,12 @@ fn main() {
         }
 
         if cfg.mode == RunMode::LiveTerminal {
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
             cx.bind_keys(actions::default_bindings());
         } else if cfg.mode == RunMode::ProbeUi {
             cx.bind_keys([

@@ -61,6 +61,14 @@ nix develop --command python3 scripts/bench-app.py measure \
 
 記録には実測グリッド、シェル、ウィンドウの表示状態も添える。計測後は起動したウィンドウを閉じる。
 
+### macOSでの終了回帰テスト
+
+ログイン中のmacOS GUIセッションで実行する。実行元のアプリにはアクセシビリティ権限と、System Eventsのオートメーションを許可する。テストは隔離したHOMEとXDGで製品版を起動し、対象PIDのウィンドウの閉じるボタンを押す。PTY稼働中と、herdr-coreのバージョン確認を遅らせた起動中の両方で、起動元のシェルが終了コード0を受け取り、今回のプロセスが終了したことを確認する。
+
+```sh
+nix develop --command python3 scripts/test-macos-shutdown.py ./src-gpui/target/release/uiterm
+```
+
 ## 旧Tauri版との性能比較
 
 削除直前の [`261aee68d1acde92f65a777f799c2517d698d329`](https://github.com/suzuuuuu09/uiterm/tree/261aee68d1acde92f65a777f799c2517d698d329) を別の作業ツリーで開き、[そのコミットの開発手順](https://github.com/suzuuuuu09/uiterm/blob/261aee68d1acde92f65a777f799c2517d698d329/docs/development.md#tauri版のmacos配布ビルド) でビルドする。WebKitプロセスの差分集計が必要な場合は、同じコミットの計測スクリプトを使う。

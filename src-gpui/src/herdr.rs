@@ -434,6 +434,9 @@ struct Attachment {
     connection: tokio::task::JoinHandle<()>,
 }
 
+pub type HerdrStartupResult =
+    Result<(HerdrGuard, HerdrHandle, HerdrOutputStream), CoreProcessError>;
+
 /// Owns the dedicated Tokio runtime and isolated `herdr-core` daemon lifetime.
 pub struct HerdrGuard {
     runtime: Option<tokio::runtime::Runtime>,
@@ -442,9 +445,7 @@ pub struct HerdrGuard {
 }
 
 impl HerdrGuard {
-    pub fn start_live(
-        opts: HerdrStartOptions,
-    ) -> Result<(Self, HerdrHandle, HerdrOutputStream), CoreProcessError> {
+    pub fn start_live(opts: HerdrStartOptions) -> HerdrStartupResult {
         let executable = std::env::current_exe()
             .map_err(|e| CoreProcessError::new("spawn_failed", e.to_string()))?;
         Self::start_with_executable(opts, &executable)
