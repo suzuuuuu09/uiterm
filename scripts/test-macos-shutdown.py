@@ -207,6 +207,10 @@ exit "$status"
                     raise AssertionError(f"shutdown left processes alive: {remaining}")
                 phase = "during startup" if during_startup else "with a running PTY"
                 print(f"{phase}: {output.strip()} (app and dedicated processes exited)")
+            except BaseException:
+                if platform_quit:
+                    sys.stderr.write(stderr_path.read_text(errors="replace"))
+                raise
             finally:
                 tracked_pids = collect_pid_roles(pid_files, observed).keys()
                 alive = tracked_pids & processes().keys()
