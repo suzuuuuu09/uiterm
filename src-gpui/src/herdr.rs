@@ -25,8 +25,10 @@ use crate::{
 };
 
 #[path = "../../native/herdr/process.rs"]
+mod process;
+
 #[doc(hidden)]
-pub mod process;
+pub use process::{SUPERVISOR_FLAG, run_supervisor};
 
 use process::{CORE_VERSION, CoreProcessError, CoreSupervisor, STOP_TIMEOUT};
 pub const HEADER_LEN: usize = 9;
