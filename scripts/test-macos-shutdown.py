@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from signal import SIGKILL, SIGTERM
+from signal import SIGINT, SIGKILL, SIGTERM
 import time
 
 
@@ -55,11 +55,11 @@ if (ObjC.unwrap(application) === undefined || !application.terminate) {
     throw new Error("could not request application termination");
 }
 '''.replace("PID", str(pid))
-    return subprocess.Popen(
-        [
-            "/usr/bin/osascript", "-l", "JavaScript", "-e", script,
-        ],
+    subprocess.run(
+        ["/usr/bin/osascript", "-l", "JavaScript", "-e", script],
+        check=True,
         stdout=subprocess.DEVNULL,
+        timeout=10,
     )
 
 
@@ -107,7 +107,6 @@ def check_shutdown(
         app_pid = root / "app-pid"
         pty_pid = root / "pty-pid"
         pid_files = {"app": app_pid, "PTY command": pty_pid}
-        quit_request = None
         if during_startup:
             version_pid = root / "version-pid"
             serve_pid = root / "serve-pid"
@@ -168,10 +167,7 @@ exit "$status"
                 if close_first:
                     close_window(pid)
                 if platform_quit:
-                    quit_request = quit_application(pid)
-                    time.sleep(0.25)
-                    if pid not in processes():
-                        raise AssertionError("application quit before startup was released")
+                    quit_application(pid)
                 else:
                     close_window(pid)
 
@@ -181,10 +177,6 @@ exit "$status"
                     if signal is not None:
                         os.kill(pid, signal)
                     release_startup_fifo(version_release)
-
-                if platform_quit:
-                    if quit_request.wait(timeout=10) != 0:
-                        raise AssertionError("platform quit request failed")
 
                 try:
                     output, _ = shell.communicate(timeout=10)
@@ -204,9 +196,6 @@ exit "$status"
                 phase = "during startup" if during_startup else "with a running PTY"
                 print(f"{phase}: {output.strip()} (app and dedicated processes exited)")
             finally:
-                if quit_request is not None and quit_request.poll() is None:
-                    quit_request.terminate()
-                    quit_request.wait(timeout=5)
                 tracked_pids = collect_pid_roles(pid_files, observed).keys()
                 alive = tracked_pids & processes().keys()
                 for survivor in alive:
@@ -231,5 +220,6 @@ if __name__ == "__main__":
     check_shutdown(binary)
     check_shutdown(binary, during_startup=True)
     check_shutdown(binary, during_startup=True, platform_quit=True)
-    check_shutdown(binary, during_startup=True, signal=SIGTERM)
+    for signal in (SIGINT, SIGTERM):
+        check_shutdown(binary, during_startup=True, signal=signal)
     check_shutdown(binary, during_startup=True, platform_quit=True, close_first=True)

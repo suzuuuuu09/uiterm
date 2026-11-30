@@ -129,9 +129,12 @@ impl ShutdownState {
         }
     }
 
-    async fn wait(completions: Vec<tokio::sync::watch::Receiver<()>>) {
-        for mut completion in completions {
-            let _ = completion.changed().await;
+    fn wait(&self) -> impl Future<Output = ()> + use<> {
+        let completions = self.completions.borrow().clone();
+        async move {
+            for mut completion in completions {
+                let _ = completion.changed().await;
+            }
         }
     }
 
@@ -143,9 +146,9 @@ impl ShutdownState {
         let state = self.clone();
         cx.defer(move |cx| {
             state.begin(cx);
-            let completions = state.completions.borrow().clone();
+            let stopped = state.wait();
             cx.spawn(async move |cx| {
-                Self::wait(completions).await;
+                stopped.await;
                 let _ = cx.update(|cx| cx.quit());
             })
             .detach();
@@ -2117,9 +2120,7 @@ fn main() {
             quit_shutdowns.begin(cx);
 
             // GPUI gives quit futures only 100ms, so wait before returning one.
-            let completions = quit_shutdowns.completions.borrow().clone();
-            cx.background_executor()
-                .block(ShutdownState::wait(completions));
+            cx.background_executor().block(quit_shutdowns.wait());
             let signal = exit_signal.load(Ordering::Relaxed);
             async move {
                 if signal != 0 {
@@ -2213,6 +2214,24 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn platform_quit_waits_for_shutdown_already_requested_by_the_app() {
+        let state = ShutdownState::default();
+        let (done, completion) = tokio::sync::watch::channel(());
+        state.completions.borrow_mut().push(completion);
+
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut app_wait = std::pin::pin!(state.wait());
+        assert!(app_wait.as_mut().poll(&mut cx).is_pending());
+
+        let mut platform_wait = std::pin::pin!(state.wait());
+        assert!(platform_wait.as_mut().poll(&mut cx).is_pending());
+
+        drop(done);
+        assert!(app_wait.as_mut().poll(&mut cx).is_ready());
+        assert!(platform_wait.as_mut().poll(&mut cx).is_ready());
+    }
 
     #[test]
     fn signal_watcher_delivers_sigterm_and_sigint_in_an_isolated_process() {
