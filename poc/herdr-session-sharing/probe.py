@@ -216,8 +216,10 @@ def verify(lab, uiterm, macos):
         pane = wait_for(lab.pane)
         pane_id, terminal_id = pane["pane_id"], pane["terminal_id"]
         graph = lab.snapshot()
-        assert pane["workspace_id"] in {workspace["workspace_id"] for workspace in graph["workspaces"]}
-        assert pane["tab_id"] in {tab["tab_id"] for tab in graph["tabs"]}
+        if not any(workspace["workspace_id"] == pane["workspace_id"] for workspace in graph["workspaces"]):
+            raise RuntimeError("選択PaneのWorkspaceがスナップショットに見つかりません")
+        if not any(tab["tab_id"] == pane["tab_id"] for tab in graph["tabs"]):
+            raise RuntimeError("選択PaneのTabがスナップショットに見つかりません")
         wait_for(lambda: lab.read(pane_id, "visible").strip())
         # Split the marker in the command so an echoed command cannot satisfy the check.
         lab.rpc("pane.send_input", pane_id=pane_id,
@@ -244,17 +246,19 @@ def verify(lab, uiterm, macos):
         wait_for(lambda: "-- INSERT --" not in lab.read(pane_id, "visible"))
         attached.input(b":wq! nvim-probe.txt\r")
         wait_for((lab.root / "nvim-probe.txt").is_file)
-        assert "日本語" in (lab.root / "nvim-probe.txt").read_text()
+        if "日本語" not in (lab.root / "nvim-probe.txt").read_text():
+            raise RuntimeError("Neovimの保存結果に入力した日本語がありません")
         attached.input(b"printf 'shell_%s\\n' \"$tag\"\r")
         attached.see(f"shell_{nonce}".encode())
     print("JSON制御CLI: 入力、リサイズ、競合拒否、Neovim の編集を確認", flush=True)
 
-    # Move a marker above the viewport and check that a fresh read recovers it.
+    history_marker = f"history_{nonce}"
     lab.rpc("pane.send_input", pane_id=pane_id,
-            text='printf "history_%s\\n" "$tag"; yes padding | head -80', keys=["enter"])
-    lab.await_text(pane_id, "padding")
-    wait_for(lambda: f"history_{nonce}" not in lab.read(pane_id, "visible"))
-    lab.await_text(pane_id, f"history_{nonce}")
+            text='printf "history_%s\\n" "$tag"', keys=["enter"])
+    wait_for(lambda: history_marker in lab.read(pane_id, "visible"))
+    lab.rpc("pane.send_input", pane_id=pane_id, text="yes padding | head -80", keys=["enter"])
+    wait_for(lambda: history_marker not in lab.read(pane_id, "visible"))
+    lab.await_text(pane_id, history_marker)
     print("画面外へ移動した行を履歴APIで再取得", flush=True)
     verify_events(lab, pane)
 
@@ -285,13 +289,17 @@ def verify(lab, uiterm, macos):
                     lab.await_text(pane_id, f"{greeting}_{nonce}:a")
                 if crash:
                     app.kill()
-                    assert app.wait(timeout=5) == -signal.SIGKILL
-                elif macos:
-                    send(app.pid, 12, 1 << 20)  # Cmd+Q
-                    assert app.wait(timeout=10) == 0
+                    status = app.wait(timeout=5)
+                    expected_status = -signal.SIGKILL
                 else:
-                    input("uiterm にシェルの画面が表示されたら、ウィンドウを閉じて Enter を押してください。")
-                    assert app.wait(timeout=10) == 0
+                    if macos:
+                        send(app.pid, 12, 1 << 20)  # Cmd+Q
+                    else:
+                        input("uiterm にシェルの画面が表示されたら、ウィンドウを閉じて Enter を押してください。")
+                    status = app.wait(timeout=10)
+                    expected_status = 0
+                if status != expected_status:
+                    raise RuntimeError(f"uitermの終了コードが一致しません（期待値 {expected_status}、実際 {status}）")
             finally:
                 finish(app)
             check_return(lab, pane, identity)
@@ -316,16 +324,18 @@ def verify_events(lab, pane):
         lab.rpc("pane.move", pane_id=other["pane_id"], destination={"type": "tab", "tab_id": tab, "split": "right"})
         graph = lab.rpc("session.snapshot")["snapshot"]
         moved = next(p for p in graph["panes"] if p["terminal_id"] == other["terminal_id"])
-        assert moved["tab_id"] == tab
+        if moved["tab_id"] != tab or moved["pane_id"] == other["pane_id"]:
+            raise RuntimeError("Paneの所属先または移動後のIDが更新されていません")
         lab.rpc("pane.close", pane_id=moved["pane_id"])
         lab.rpc("tab.close", tab_id=tab)
         lab.rpc("workspace.close", workspace_id=workspace)
         lab.rpc("pane.report_agent", pane_id=pane["pane_id"], source="custom:probe",
                 agent="probe", state="blocked", message="synthetic approval")
         graph = lab.rpc("session.snapshot")["snapshot"]
-        assert [p["terminal_id"] for p in graph["panes"]] == [pane["terminal_id"]]
-        assert graph["agents"][0]["agent_status"] == "blocked"
-        assert moved["pane_id"] != other["pane_id"]
+        if [p["terminal_id"] for p in graph["panes"]] != [pane["terminal_id"]]:
+            raise RuntimeError("追加したPaneの削除後に元の端末だけが残っていません")
+        if not graph["agents"] or graph["agents"][0]["agent_status"] != "blocked":
+            raise RuntimeError("スナップショットからAgentのblocked状態を取得できません")
         missing = {event.replace(".", "_") for event in operations[:-1]}
         missing.add(operations[-1])
         while missing:
@@ -352,7 +362,9 @@ def check_return(lab, pane, identity):
         lab.rpc("pane.send_input", pane_id=pane["pane_id"],
                 text="printf 'return_%s:%s\\n' \"$tag\" \"$$\"", keys=["enter"])
         lab.await_text(pane["pane_id"], identity.replace("proof_", "return_"))
-        assert lab.pane()["terminal_id"] == pane["terminal_id"]
+        selected = lab.pane()
+        if not selected or selected["terminal_id"] != pane["terminal_id"]:
+            raise RuntimeError("TUIで再接続した端末IDが一致しません")
     print("TUIに復帰: 同じ端末ID・シェルPID・シェル内の固有値を確認", flush=True)
 
 
@@ -365,9 +377,12 @@ def verify_old_client(lab):
         connection.sendall(struct.pack("<I", len(hello)) + hello)
         with connection.makefile("rb") as response:
             length, = struct.unpack("<I", response.read(4))
-            assert 0 < length < 4096
-            assert b"older than server version 22" in response.read(length)
-            assert response.read(1) == b""
+            if not 0 < length < 4096:
+                raise RuntimeError(f"旧クライアントへの応答の長さが不正です（{length} バイト）")
+            if b"older than server version 22" not in response.read(length):
+                raise RuntimeError("旧プロトコルを拒否する応答がありません")
+            if response.read(1):
+                raise RuntimeError("旧クライアントの接続が拒否後も継続しています")
     print("旧TerminalHelloを拒否。サーバーは継続", flush=True)
 
 
