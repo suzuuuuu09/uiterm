@@ -48,6 +48,14 @@ Pull Request、mainへのpush、手動実行（`workflow_dispatch`）で実行�
 - **Pull Request**: macOS ARM64（`macos-15`）とLinux x86_64（`ubuntu-24.04`）で `rustfmt`、Clippy（`--all-targets -- -D warnings`）、Rustテスト（`--locked`）、dev-dependenciesなしの製品ビルド検査（`cargo check --lib --bins`）を実行し、LinuxでTypeScriptの型検査とFlakeの全対象システム評価を行う。`cargo test` が製品バイナリをリンク・実行するため、`cargo build`（debug）の重複ビルドは行わない。
 - **mainへのpush・手動実行**: 上記に加えて `Release build (macos-15)` と `Release build (ubuntu-24.04)` を並列ジョブとして実行し、`cargo build --locked --release` を検証する。同じPRの古い実行だけを自動キャンセルする。mainへのpushと手動実行には実行ごとに異なる並行実行グループを割り当てるため、待機中の実行も後続の実行で置き換わらない。
 
+ブラウザPoCやGPUI本体、計測スクリプトの変更時は、macOSのRustジョブで `browser-poc` の単体テストとPythonの残存プロセステストを実行する。LinuxのRustジョブでは同機能を有効にした構成を `cargo check` で検査する。macOSでPoCのテストを個別に実行する場合は次のコマンドを使う。
+
+```sh
+nix develop --command cargo test --locked --manifest-path src-gpui/Cargo.toml \
+  --features browser-poc --bin uiterm browser_poc::
+nix develop --command python3 -B -m unittest discover -s poc/browser -p test_measure.py
+```
+
 CIはFlakeの既定開発シェルを使う。Cargoのレジストリとコンパイル済み依存クレート（`src-gpui/target` の `deps` / `build`）は `Swatinem/rust-cache` でキャッシュし、Nixの `rustc` 版・`Cargo.lock`・`flake.nix` / `flake.lock` ハッシュおよび `dev` / `release` の区別をキーに含めて古い成果物の混入を防ぐ。テスト時の `HOME` 隔離では `CARGO_HOME` を固定してレジストリの再取得と再コンパイルを防ぎ、pnpmのストアは `actions/cache`、Nixのビルド済み依存と固定版 `herdr-core` の土台は `cache.nixos.org` を使う。ActionはコミットSHAで固定し、依存のロックファイルを維持する。
 
 ### CIの回帰確認
