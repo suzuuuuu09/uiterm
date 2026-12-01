@@ -17,11 +17,13 @@ Issue #29のPoC。基準は `origin/main` の `647020d202015a61e8bdcb1c07b252978
 
 ### 所有権と停止
 
-- `/tmp/uiterm-poc-<uid>/<profile>/hc.sock` を使う。プロファイルディレクトリは所有UIDとモード0700を確認し、coreの設定・状態・ランタイムを隔離する。名前はASCIIの英数字、ハイフン、アンダースコアで1～32文字。
+- `/tmp/uiterm-poc-<uid>/<profile>/hc.sock` を使う。プロファイルディレクトリは所有UIDとモード0700を確認し、coreの設定・状態・ランタイムを隔離する。名前はASCIIの英数字、ハイフン、アンダースコアで1～32文字。ファイルシステム上の名前と大文字・小文字が異なる指定は拒否する。
 - プロファイルのファイルロックで作成・照合・停止を直列化する。操作名ごとのviewerロックにより、同じ端末へのPoC GUIからの二重入力を避ける。競合したコマンドは終了コード1を返す。ファイルロックはプロセス終了で解放される。
-- upstreamが保存するcore IDと、ソケット上の `hello` のID・バージョンを照合する。無応答はタイムアウトとして扱う。起動前に接続が拒否された場合は、以前に確認したソケットと同一のときにcoreの古いソケット回収を利用する。比較にはデバイス・inode・変更時刻を使う。
+- 制御接続とFramed Mode接続それぞれの `hello` で、保存済みのcore IDと固定版のバージョンを照合する。無応答はタイムアウトとして扱う。起動前に接続が拒否された場合は、以前に確認したソケットと同一のときにcoreの古いソケット回収を利用する。比較にはデバイス・inode・変更時刻を使う。
 - 記録した操作名を一意な `uiterm_operation` ラベルとして `terminal.run` に渡す。記録にはcore IDを含め、要求送信前に確保する。同じ操作名は、その世代では応答喪失後も再送できない。`inspect` はラベルと世代を照合する。まだ列挙に現れない場合は結果不明を返す。端末に `keep=false` を指定し、プログラムの再実行を抑止する。
-- `kill NAME` はラベルで照合した端末だけを止め、coreの終了記録を残す。`stop` は指定プロファイル全体を停止する。停止応答後に接続のEOF、coreロック解放とholderソケットの消失を待ち、状態と操作記録を回収する。以前の作成時に確認したholderのソケットが残った場合は、同一性と接続拒否を確認して取り除く。安全に照合できない場合は状態を保持する。プロファイルとviewerのロックファイルは競合防止のため保持する。
+- `kill NAME` はラベルで照合した端末だけを止め、coreの終了記録を残す。`stop` は指定プロファイル全体を停止する。停止応答後に接続のEOF、coreロック解放とholderソケットの消失を待ち、状態と操作記録を回収する。coreが報告するholder PIDとOSが返すソケット接続先のPIDを照合し、所有を確認したソケットを記録する。停止時にそのソケットが残った場合は、同一性と接続拒否を確認して取り除く。手動起動では所有を確認できないholder候補を上流coreに渡さない。安全に照合できない場合は状態を保持する。プロファイルとviewerのロックファイルは競合防止のため保持する。
+
+holder自身によるcoreの自動復旧は上流v0.1.22が担当する。上流は同じ専用ディレクトリを探索するため、同一UIDの外部プロセスからもこのディレクトリへの書き込みを避ける。
 
 [制御実装](../../src-gpui/src/persistent.rs)・[Framed Mode接続](../../src-gpui/src/herdr.rs)・[core v0.1.22のRPC](https://github.com/herdrdev/herdr-core/blob/v0.1.22/schema/released.openrpc.json)
 
@@ -50,7 +52,7 @@ uiterm=./src-gpui/target/release/uiterm
 "$uiterm" session "$profile" stop
 ```
 
-`stop` はこのプロファイル内の実行中プログラムをすべて終了する。coreに接続できない場合、`stop` は状態を保持する。holderがPTYを保持していることがあるため、`session "$profile" start` で同じcoreを復旧してから `stop` を再実行する。復旧後に端末を調査するには `list` と `inspect` を使う。`run` の結果が不明な場合も同じ操作名を `inspect` で照合する。
+`stop` はこのプロファイル内の実行中プログラムをすべて終了する。coreに接続できない場合、`stop` は状態を保持する。holderがPTYを保持していることがあるため、`session "$profile" start` で同じcoreを復旧してから `stop` を再実行する。所有を確認できないholderソケットが残っている場合は手動起動を拒否して状態を保持する。旧版のholder記録は所有確認に使わないため、旧版のプロファイルは更新前の正常停止を推奨する。復旧後に端末を調査するには `list` と `inspect` を使う。`run` の結果が不明な場合も同じ操作名を `inspect` で照合する。
 
 NixOS/Hyprlandでは同じビルドとヘッドレス試験を行い、Waylandセッション内の端末から手動手順を実行する。GUIを閉じる経路と、起動時に記録したGUI PIDだけをSIGKILLする経路で試す。別々のシェル変数に一意な値を入れ、長時間コマンドの継続出力と、再接続後の日本語IME・リサイズを確認する。
 
@@ -65,7 +67,7 @@ NixOS/Hyprlandでは同じビルドとヘッドレス試験を行い、Wayland�
 | 障害と分離 | coreのSIGKILL後は同じholderが新しいcoreへPTYを引き渡した。別プロファイルでholderをSIGKILLした場合、端末は `holder_lost` で終了し、再実行されなかった。元のプロファイルの端末は継続した。 |
 | 個別停止と全停止 | 片方の停止後ももう片方の新規出力を確認。全停止と同時の作成を排他した。全停止後にcoreのロック解放、core・holderのソケット、PTY・holderプロセス、core状態の回収を確認した。holder障害で残った識別済みソケットも、別プロファイルの全停止で回収できた。 |
 | macOSの自動検証 | Rustfmt、Clippy、Rustテスト83件、隔離PTYのfish・Neovim・Codex互換テスト1件、デバッグ・リリースビルド、ヘッドレスおよびmacOS GUI PoC、現行のmacOS終了回帰6ケースに成功した。 |
-| Linux | Flakeの `x86_64-linux`、`aarch64-linux` の評価に成功した。Linux用Rustビルド、NixOS/Hyprland実機検証は未実施。 |
+| Linux | Flakeの `x86_64-linux`、`aarch64-linux` の評価に成功した。PRの `0273880` ではUbuntu Rust CIのテストと開発ビルド検査に成功した。Linuxリリースビルド、NixOS/Hyprland実機検証は未実施。 |
 
 [ライフサイクル・障害試験](../../poc/persistent-session/probe.py)
 

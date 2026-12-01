@@ -86,7 +86,7 @@ class Profile:
     def cli(self, *args, success=True):
         child = self.spawn("session", self.name, *args)
         stdout, stderr = child.communicate(timeout=60)
-        assert (child.returncode == 0) == success, (args[:2], child.returncode, stderr)
+        assert child.returncode == (0 if success else 1), (args[:2], child.returncode, stderr)
         return json.loads(stdout) if success else stderr
 
     def rpc(self, method, **params):
@@ -182,6 +182,10 @@ def verify(binary, directory, macos):
         assert sorted(child.returncode for child in racers) == [0, 1]
         alpha = profile.cli("inspect", "alpha")
         beta = profile.cli("run", "beta", *commands[1])
+        assert alpha["argv"] == list(commands[0])
+        assert beta["argv"] == list(commands[1])
+        listed = {terminal["address"]: terminal["argv"] for terminal in profile.cli("list")}
+        assert listed[beta["address"]] == list(commands[1])
         initial = profile.cli("status")
         assert initial["live"] == 2
         assert profile.root.stat().st_mode & 0o777 == 0o700
@@ -224,12 +228,16 @@ def verify(binary, directory, macos):
         print("run応答喪失をラベル照合で解決", flush=True)
 
         holder_socket, = profile.root.glob("hc.holder.*.sock")
-        holder_record = profile.root / "st/herdr-core/uiterm" / holder_socket.name
+        holder_record = profile.root / "st/herdr-core/uiterm" / f"verified-{holder_socket.name}"
         backup = holder_record.with_suffix(".saved")
         holder_record.rename(backup)
         holder_record.mkdir()
         try:
-            created = profile.cli("run", "record-error", "/bin/sleep", "120")
+            child = profile.spawn("session", profile.name, "run", "record-error", "/bin/sleep", "120")
+            stdout, stderr = child.communicate(timeout=60)
+            assert child.returncode == 0, stderr
+            assert "could not record holder endpoints" in stderr, stderr
+            created = json.loads(stdout)
             assert profile.cli("inspect", "record-error")["address"] == created["address"]
         finally:
             holder_record.rmdir()
@@ -290,7 +298,9 @@ def verify(binary, directory, macos):
 
         wait_for(recovered, "holderがcoreを復旧しない", seconds=30)
         check_terminals("coreのSIGKILL後にholderが復旧し同じPTYを継続")
-        assert profile.cli("kill", "alpha")["state"] == "finished"
+        killed = profile.cli("kill", "alpha")
+        assert killed["state"] == "finished"
+        assert killed["argv"] == list(commands[0])
         wait_for(lambda: not active(alpha["pid"]), "停止したPTYが残存")
         check_terminals("個別停止後も残りのPTYが継続", ((1, "beta"),))
 
@@ -354,12 +364,33 @@ def verify_endpoints(binary, directory):
     finally:
         profile.socket.unlink()
 
+    foreign_holder = profile.root / "hc.holder.probe.sock"
+    with socket.socket(socket.AF_UNIX) as foreign:
+        foreign.bind(str(foreign_holder))
+        inode = foreign_holder.stat().st_ino
+    try:
+        failure = profile.cli("start", success=False)
+        assert "unrecognized holder endpoint" in failure, failure
+        assert foreign_holder.stat().st_ino == inode
+    finally:
+        foreign_holder.unlink(missing_ok=True)
+        if profile.socket.exists():
+            profile.cli("stop")
+
     try:
         previous = profile.cli("start")
+        alias = profile.name.upper()
+        alias_root = profile.root.with_name(alias)
+        if alias_root.exists():
+            rejected = profile.spawn("session", alias, "status")
+            _, stderr = rejected.communicate(timeout=10)
+            assert rejected.returncode == 1 and "profile name case mismatch" in stderr, stderr
+            assert profile.cli("status")["pid"] == previous["pid"]
         stale = profile.socket.stat()
         os.kill(previous["pid"], signal.SIGKILL)
         wait_for(lambda: not active(previous["pid"]), "停止したcoreが残存")
-        profile.cli("stop", success=False)
+        failure = profile.cli("stop", success=False)
+        assert "cannot connect to profile core; preserved profile state" in failure, failure
         assert profile.socket.stat() == stale
         assert (profile.root / "st").is_dir()
         recovered = profile.cli("start")
@@ -373,6 +404,27 @@ def verify_endpoints(binary, directory):
         profile.cleanup()
 
 
+def verify_foreign_holder_is_preserved(binary, directory):
+    profile = Profile(binary, directory)
+    foreign_holder = profile.root / "hc.holder.probe.sock"
+    try:
+        profile.cli("start")
+        with socket.socket(socket.AF_UNIX) as foreign:
+            foreign.bind(str(foreign_holder))
+            foreign.listen()
+            inode = foreign_holder.stat().st_ino
+            profile.cli("run", "alpha", "/bin/sleep", "120")
+        failure = profile.cli("stop", success=False)
+        assert "holder cleanup unconfirmed" in failure, failure
+        assert foreign_holder.stat().st_ino == inode
+    finally:
+        foreign_holder.unlink(missing_ok=True)
+        if not profile.socket.exists() and (profile.root / "st").exists():
+            profile.cli("start")
+        profile.cleanup()
+
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -380,6 +432,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="uiterm-p29-", dir="/tmp") as path:
         verify_endpoints(args.binary.resolve(), Path(path))
+        verify_foreign_holder_is_preserved(args.binary.resolve(), Path(path))
         verify(args.binary.resolve(), Path(path), args.macos)
 
 

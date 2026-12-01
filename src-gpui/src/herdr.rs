@@ -508,8 +508,12 @@ impl HerdrGuard {
                 let profile = Profile::open(&selection.profile)?;
                 let viewer = profile.lock_viewer(&selection.operation)?;
                 let (generation, address) = profile.resolve(&selection.operation, None).await?;
-                let session =
-                    IsolatedHerdrSession::open(&profile.socket, opts, Some(&address)).await?;
+                let session = IsolatedHerdrSession::open(
+                    &profile.socket,
+                    opts,
+                    Some((&address, &generation)),
+                )
+                .await?;
                 Ok::<_, Box<dyn std::error::Error + Send + Sync>>((
                     profile, viewer, generation, session,
                 ))
@@ -579,6 +583,7 @@ impl HerdrGuard {
                 let _ = connection.await;
             }
             let profile;
+            let mut expected_core = None;
             if let Some((selection, generation, _)) = &self.persistent {
                 profile = Profile::open(&selection.profile).map_err(|error| error.to_string())?;
                 let (_, address) = profile
@@ -588,10 +593,17 @@ impl HerdrGuard {
                 if address != session.address {
                     return Err("persistent terminal address changed".into());
                 }
+                expected_core = Some(generation.as_str());
             }
             tokio::time::timeout(
                 STOP_TIMEOUT,
-                IsolatedHerdrSession::attach(&self.socket, opts, Some(&session.address), false),
+                IsolatedHerdrSession::attach(
+                    &self.socket,
+                    opts,
+                    Some(&session.address),
+                    expected_core,
+                    false,
+                ),
             )
             .await
             .map_err(|_| "herdr reattach timed out".to_string())?
@@ -640,11 +652,12 @@ impl IsolatedHerdrSession {
     async fn open(
         socket_path: &Path,
         opts: HerdrStartOptions,
-        address: Option<&str>,
+        existing: Option<(&str, &str)>,
     ) -> Result<Self, String> {
+        let (address, expected_core) = existing.unzip();
         let attachment = tokio::time::timeout(
             STOP_TIMEOUT,
-            Self::attach(socket_path, opts, address, false),
+            Self::attach(socket_path, opts, address, expected_core, false),
         )
         .await
         .map_err(|_| "herdr startup timed out".to_string())??;
@@ -663,6 +676,7 @@ impl IsolatedHerdrSession {
         socket_path: &Path,
         mut opts: HerdrStartOptions,
         address: Option<&str>,
+        expected_core: Option<&str>,
         observe: bool,
     ) -> Result<Attachment, String> {
         if !valid_grid(opts.cols, opts.rows) || opts.history_lines > MAX_SCROLLBACK_LINES {
@@ -723,6 +737,11 @@ impl IsolatedHerdrSession {
         }
         if hello_res.get("version").and_then(Value::as_str) != Some(CORE_VERSION) {
             return Err("unexpected herdr-core version".into());
+        }
+        if expected_core
+            .is_some_and(|id| hello_res.pointer("/core/id").and_then(Value::as_str) != Some(id))
+        {
+            return Err("profile core identity changed before attach".into());
         }
         let features: HashSet<String> = hello_res
             .get("features")
@@ -1017,6 +1036,24 @@ mod tests {
         (daemon, session)
     }
 
+    #[tokio::test]
+    async fn framed_attach_rejects_an_unexpected_core_id() {
+        let (mut daemon, session) = start("attach-identity", vec!["/bin/cat".into()]).await;
+        let result = IsolatedHerdrSession::open(
+            daemon.socket_path(),
+            HerdrStartOptions::default(),
+            Some((&session.address, "different-core")),
+        )
+        .await;
+
+        drop(session);
+        daemon.stop().await.unwrap();
+        assert_eq!(
+            result.err().as_deref(),
+            Some("profile core identity changed before attach")
+        );
+    }
+
     #[test]
     fn scratch_cleanup_only_removes_its_owned_directory() {
         use std::os::unix::fs::PermissionsExt;
@@ -1212,10 +1249,15 @@ mod tests {
             rows: 24,
             ..HerdrStartOptions::default()
         };
-        let mut observer =
-            IsolatedHerdrSession::attach(daemon.socket_path(), opts, Some(&session.address), true)
-                .await
-                .expect("attach observer");
+        let mut observer = IsolatedHerdrSession::attach(
+            daemon.socket_path(),
+            opts,
+            Some(&session.address),
+            None,
+            true,
+        )
+        .await
+        .expect("attach observer");
         session
             .resize(96, 28)
             .await

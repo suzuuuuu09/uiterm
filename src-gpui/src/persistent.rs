@@ -14,9 +14,11 @@ use tokio::process::Command;
 use tokio::time::{sleep, timeout};
 
 const LABEL: &str = "uiterm_operation";
+const IUTF8_WRAPPED: &str = "uiterm_iutf8_wrapped";
 const RPC_TIMEOUT: Duration = Duration::from_secs(5);
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+type ControlStream = BufReader<UnixStream>;
 
 #[derive(Clone, Debug)]
 pub struct Selection {
@@ -68,6 +70,14 @@ fn endpoint_id(metadata: &fs::Metadata) -> String {
     )
 }
 
+fn socket_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    match path.symlink_metadata() {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn lock(path: &Path) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
@@ -91,6 +101,17 @@ impl Profile {
         private_dir(&base)?;
         let root = base.join(name);
         private_dir(&root)?;
+        // On case-insensitive volumes, a successful lookup may name another profile.
+        let mut exact_name = false;
+        for entry in fs::read_dir(&base)? {
+            if entry?.file_name() == name {
+                exact_name = true;
+                break;
+            }
+        }
+        if !exact_name {
+            return Err("profile name case mismatch".into());
+        }
         let held = lock(&root.join("lock")).map_err(|error| format!("profile lock: {error}"))?;
         let socket = root.join("hc.sock");
         Ok(Self {
@@ -110,27 +131,23 @@ impl Profile {
         self.root.join("st/herdr-core/uiterm")
     }
 
-    async fn connect(&self) -> Result<BufReader<UnixStream>> {
+    async fn connect(&self) -> Result<(ControlStream, String)> {
         let metadata = self.socket.symlink_metadata()?;
         if !metadata.file_type().is_socket() || metadata.uid() != unsafe { libc::geteuid() } {
             return Err("unexpected profile endpoint".into());
         }
-        let expected: Value =
-            serde_json::from_slice(&fs::read(self.core_state().join("core.json"))?)?;
+        let generation = self.core_id()?;
         let mut stream =
             BufReader::new(timeout(RPC_TIMEOUT, UnixStream::connect(&self.socket)).await??);
         let hello = call(&mut stream, "hello", json!({}), RPC_TIMEOUT).await?;
-        if hello["version"] != CORE_VERSION
-            || expected["id"].as_str().is_none()
-            || hello["core"]["id"] != expected["id"]
-        {
+        if hello["version"] != CORE_VERSION || hello["core"]["id"] != generation {
             return Err("profile core identity or version mismatch".into());
         }
         fs::write(self.core_state().join("endpoint"), endpoint_id(&metadata))?;
-        Ok(stream)
+        Ok((stream, generation))
     }
 
-    async fn start(&self) -> Result<BufReader<UnixStream>> {
+    async fn start(&self) -> Result<(ControlStream, String)> {
         match self.socket.symlink_metadata() {
             Ok(metadata) => {
                 if !metadata.file_type().is_socket() || metadata.uid() != unsafe { libc::geteuid() }
@@ -155,6 +172,15 @@ impl Profile {
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
+        }
+
+        // The pinned core scans matching holder paths before it opens its listener.
+        for path in self.holder_endpoints()? {
+            if let Some(metadata) = socket_metadata(&path)?
+                && !self.owns_holder_endpoint(&path, &metadata)
+            {
+                return Err(format!("unrecognized holder endpoint: {}", path.display()).into());
+            }
         }
 
         let binary = resolve_herdr_core_bin()?;
@@ -199,7 +225,7 @@ impl Profile {
     }
 
     async fn rpc(&self, method: &str, params: Value) -> Result<Value> {
-        let mut stream = self.connect().await?;
+        let (mut stream, _) = self.connect().await?;
         call(&mut stream, method, params, RPC_TIMEOUT).await
     }
 
@@ -212,26 +238,31 @@ impl Profile {
         Ok(core["id"].as_str().ok_or("missing core ID")?.to_owned())
     }
 
-    async fn list(&self, labels: Value) -> Result<Vec<Value>> {
-        let result = self
-            .rpc("terminal.list", json!({"all": true, "labels": labels}))
-            .await?;
-        Ok(result["terminals"]
-            .as_array()
-            .ok_or("invalid terminal.list response")?
-            .clone())
+    async fn list(stream: &mut ControlStream, labels: Value) -> Result<Vec<Value>> {
+        let mut result = call(
+            stream,
+            "terminal.list",
+            json!({"all": true, "labels": labels}),
+            RPC_TIMEOUT,
+        )
+        .await?;
+        let Value::Array(terminals) = result["terminals"].take() else {
+            return Err("invalid terminal.list response".into());
+        };
+        Ok(terminals)
     }
 
-    async fn find(&self, operation: &str) -> Result<Value> {
+    async fn find(&self, operation: &str) -> Result<(Value, ControlStream, String)> {
         validate_name(operation)?;
-        if fs::read_to_string(self.operation_path(operation))? != self.core_id()? {
+        let (mut stream, generation) = self.connect().await?;
+        if fs::read_to_string(self.operation_path(operation))? != generation {
             return Err("operation belongs to a different core generation".into());
         }
-        let mut terminals = self.list(json!({LABEL: operation})).await?;
+        let mut terminals = Self::list(&mut stream, json!({LABEL: operation})).await?;
         if terminals.len() != 1 || terminals[0]["labels"][LABEL] != operation {
             return Err("terminal result unknown or no longer retained".into());
         }
-        Ok(terminals.remove(0))
+        Ok((terminals.remove(0), stream, generation))
     }
 
     pub(crate) async fn resolve(
@@ -239,8 +270,7 @@ impl Profile {
         operation: &str,
         expected_core: Option<&str>,
     ) -> Result<(String, String)> {
-        let terminal = self.find(operation).await?;
-        let core = self.core_id()?;
+        let (terminal, _, core) = self.find(operation).await?;
         if expected_core.is_some_and(|expected| expected != core) {
             return Err("core generation changed".into());
         }
@@ -256,7 +286,9 @@ impl Profile {
             let entry = entry?;
             let name = entry.file_name();
             let name = name.as_encoded_bytes();
-            if name.starts_with(b"hc.holder.") && name.ends_with(b".sock") {
+            if name == b"hc.holder.sock"
+                || (name.starts_with(b"hc.holder.") && name.ends_with(b".sock"))
+            {
                 holders.push(entry.path());
             }
         }
@@ -264,37 +296,64 @@ impl Profile {
     }
 
     fn holder_record(&self, path: &Path) -> PathBuf {
-        self.core_state()
-            .join(path.file_name().expect("holder socket filename"))
+        let mut record = std::ffi::OsString::from("verified-");
+        record.push(path.file_name().expect("holder socket filename"));
+        self.core_state().join(record)
+    }
+
+    fn owns_holder_endpoint(&self, path: &Path, metadata: &fs::Metadata) -> bool {
+        metadata.file_type().is_socket()
+            && fs::read_to_string(self.holder_record(path)).ok().as_deref()
+                == Some(&endpoint_id(metadata))
     }
 
     async fn reap_holders(&self) -> Result<bool> {
         let mut clear = true;
         for path in self.holder_endpoints()? {
-            let metadata = path.symlink_metadata()?;
-            if metadata.file_type().is_socket()
-                && fs::read_to_string(self.holder_record(&path))
-                    .ok()
-                    .as_deref()
-                    == Some(&endpoint_id(&metadata))
-                && matches!(UnixStream::connect(&path).await, Err(err) if err.kind() == io::ErrorKind::ConnectionRefused)
-            {
-                fs::remove_file(path)?;
-            } else {
+            let Some(metadata) = socket_metadata(&path)? else {
+                continue;
+            };
+            if !self.owns_holder_endpoint(&path, &metadata) {
                 clear = false;
+                continue;
+            }
+            match UnixStream::connect(&path).await {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                    if let Some(current) = socket_metadata(&path)? {
+                        if endpoint_id(&current) != endpoint_id(&metadata) {
+                            clear = false;
+                        } else if let Err(error) = fs::remove_file(&path)
+                            && error.kind() != io::ErrorKind::NotFound
+                        {
+                            return Err(error.into());
+                        }
+                    }
+                }
+                _ => clear = false,
             }
         }
         Ok(clear)
     }
 
-    async fn record_holder_endpoints(&self) -> Result<()> {
+    async fn record_holder_endpoints(&self, status: &Value) -> Result<()> {
+        let holders = status["holders"]
+            .as_array()
+            .ok_or("missing core holder list")?;
         for path in self.holder_endpoints()? {
-            let metadata = path.symlink_metadata()?;
-            if metadata.file_type().is_socket()
-                && metadata.uid() == unsafe { libc::geteuid() }
-                && timeout(RPC_TIMEOUT, UnixStream::connect(&path))
-                    .await?
-                    .is_ok()
+            let Some(metadata) = socket_metadata(&path)? else {
+                continue;
+            };
+            if !metadata.file_type().is_socket() || metadata.uid() != unsafe { libc::geteuid() } {
+                continue;
+            }
+            let Ok(peer) = timeout(RPC_TIMEOUT, UnixStream::connect(&path)).await? else {
+                continue;
+            };
+            let credentials = peer.peer_cred()?;
+            if credentials.uid() == metadata.uid()
+                && let Some(pid) = credentials.pid().and_then(|pid| u32::try_from(pid).ok())
+                && holders.iter().any(|holder| holder["pid"] == pid)
             {
                 fs::write(self.holder_record(&path), endpoint_id(&metadata))?;
             }
@@ -304,8 +363,7 @@ impl Profile {
 
     async fn create(&self, operation: &str, argv: &[String]) -> Result<Value> {
         validate_name(operation)?;
-        let mut stream = self.start().await?;
-        let generation = self.core_id()?;
+        let (mut stream, generation) = self.start().await?;
         let mut record = OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -327,20 +385,57 @@ impl Profile {
                 .ok_or("non-UTF-8 cwd")?
                 .to_owned(),
         );
+        let argc = options.argv.as_ref().map_or(0, Vec::len);
         let mut params = run_params(&mut options);
-        params["labels"] = json!({LABEL: operation});
+        let wrapped = params["argv"]
+            .as_array()
+            .is_some_and(|argv| argv.len() == argc + 3);
+        params["labels"] =
+            json!({LABEL: operation, IUTF8_WRAPPED: if wrapped { "yes" } else { "no" }});
         params["keep"] = json!(false);
         let result = call(&mut stream, "terminal.run", params, RPC_TIMEOUT)
             .await
             .map_err(|error| format!("run {operation} unconfirmed ({error}); inspect it before creating another terminal"))?;
-        if let Err(error) = self.record_holder_endpoints().await {
+        let recorded = async {
+            let status = call(&mut stream, "server.status", json!({}), RPC_TIMEOUT).await?;
+            self.record_holder_endpoints(&status).await
+        };
+        if let Err(error) = recorded.await {
             eprintln!("uiterm: could not record holder endpoints: {error}");
         }
         Ok(result)
     }
 
+    async fn kill(&self, operation: &str) -> Result<Value> {
+        let (terminal, mut stream, _) = self.find(operation).await?;
+        let terminal = call(
+            &mut stream,
+            "terminal.kill",
+            json!({"terminal": address(&terminal)?}),
+            Duration::from_secs(15),
+        )
+        .await?;
+        if terminal["state"] != "finished" {
+            return Err("terminal stop unconfirmed".into());
+        }
+        Ok(terminal)
+    }
+
     async fn stop(&self) -> Result<Value> {
-        let mut stream = self.connect().await?;
+        let (mut stream, _) = self.connect().await.map_err(|error| {
+            format!("cannot connect to profile core; preserved profile state ({error})")
+        })?;
+        // A run can lose its reply before the holder's ownership is recorded.
+        let status = call(&mut stream, "server.status", json!({}), RPC_TIMEOUT)
+            .await
+            .map_err(|error| {
+                format!(
+                    "holder ownership unconfirmed before stop; preserved profile state ({error})"
+                )
+            })?;
+        if let Err(error) = self.record_holder_endpoints(&status).await {
+            eprintln!("uiterm: could not record holder endpoints: {error}");
+        }
         let limit = Duration::from_secs(25);
         let result = call(&mut stream, "server.stop", json!({}), limit).await?;
         if result["stopped"] != true {
@@ -376,7 +471,7 @@ impl Profile {
 }
 
 async fn call(
-    stream: &mut BufReader<UnixStream>,
+    stream: &mut ControlStream,
     method: &str,
     params: Value,
     limit: Duration,
@@ -398,7 +493,7 @@ async fn call(
         }
         reply.get("result").cloned().ok_or_else(|| {
             let code = reply
-                .pointer("/error/data/code")
+                .pointer("/error/data/kind")
                 .and_then(Value::as_str)
                 .unwrap_or("rpc_error");
             format!("{method}: {code}").into()
@@ -416,6 +511,31 @@ fn address(terminal: &Value) -> Result<&str> {
         .ok_or_else(|| "invalid local terminal address".into())
 }
 
+fn public_terminal(mut terminal: Value) -> Value {
+    let wrapped = terminal
+        .get_mut("labels")
+        .and_then(Value::as_object_mut)
+        .and_then(|labels| labels.remove(IUTF8_WRAPPED));
+    if let Some(argv) = terminal.get_mut("argv").and_then(Value::as_array_mut)
+        && let [executable, flag, separator, _, ..] = argv.as_slice()
+        && flag == crate::os::PTY_IUTF8_INIT_FLAG
+        && separator == "--"
+    {
+        let inserted = match wrapped {
+            Some(wrapped) => wrapped == "yes",
+            None => std::env::current_exe().ok().is_some_and(|path| {
+                executable
+                    .as_str()
+                    .is_some_and(|argv0| path == Path::new(argv0))
+            }),
+        };
+        if inserted {
+            argv.drain(..3);
+        }
+    }
+    terminal
+}
+
 pub async fn command(args: &[String]) -> Result<Value> {
     let [name, verb, args @ ..] = args else {
         return Err(
@@ -425,30 +545,120 @@ pub async fn command(args: &[String]) -> Result<Value> {
     };
     let profile = Profile::open(name)?;
     match (verb.as_str(), args) {
-        ("run", [operation, argv @ ..]) => profile.create(operation, argv).await,
-        ("inspect", [operation]) => profile.find(operation).await,
-        ("list", []) => Ok(json!(profile.list(json!({})).await?)),
+        ("run", [operation, argv @ ..]) => {
+            profile.create(operation, argv).await.map(public_terminal)
+        }
+        ("inspect", [operation]) => {
+            let (terminal, _, _) = profile.find(operation).await?;
+            Ok(public_terminal(terminal))
+        }
+        ("list", []) => {
+            let (mut stream, _) = profile.connect().await?;
+            let terminals = Profile::list(&mut stream, json!({})).await?;
+            Ok(Value::Array(
+                terminals.into_iter().map(public_terminal).collect(),
+            ))
+        }
         ("start", []) => {
-            let mut stream = profile.start().await?;
+            let (mut stream, _) = profile.start().await?;
             call(&mut stream, "server.status", json!({}), RPC_TIMEOUT).await
         }
         ("status", []) => profile.rpc("server.status", json!({})).await,
-        ("kill", [operation]) => {
-            let terminal = profile.find(operation).await?;
-            let mut stream = profile.connect().await?;
-            let terminal = call(
-                &mut stream,
-                "terminal.kill",
-                json!({"terminal": address(&terminal)?}),
-                Duration::from_secs(15),
-            )
-            .await?;
-            if terminal["state"] != "finished" {
-                return Err("terminal stop unconfirmed".into());
-            }
-            Ok(terminal)
-        }
+        ("kill", [operation]) => profile.kill(operation).await.map(public_terminal),
         ("stop", []) => profile.stop().await,
         _ => Err("invalid session command".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_argv_only_strips_an_inserted_wrapper() {
+        let argv = json!(["/bin/echo", crate::os::PTY_IUTF8_INIT_FLAG, "--", "hello"]);
+        let terminal = public_terminal(json!({"argv": argv, "labels": {IUTF8_WRAPPED: "no"}}));
+        assert_eq!(terminal["argv"], argv);
+        assert!(terminal["labels"].get(IUTF8_WRAPPED).is_none());
+
+        let terminal = public_terminal(json!({"argv": argv, "labels": {IUTF8_WRAPPED: "yes"}}));
+        assert_eq!(terminal["argv"], json!(["hello"]));
+    }
+
+    #[tokio::test]
+    async fn terminal_lookup_and_kill_use_one_connection() {
+        let directory = crate::herdr::DirCleanupGuard::create("kill-rpc").unwrap();
+        let root = directory.path().to_owned();
+        let profile = Profile {
+            socket: root.join("hc.sock"),
+            _lock: lock(&root.join("lock")).unwrap(),
+            root,
+        };
+        fs::create_dir_all(profile.core_state()).unwrap();
+        fs::write(
+            profile.core_state().join("core.json"),
+            r#"{"id":"test-core"}"#,
+        )
+        .unwrap();
+        fs::write(profile.operation_path("alpha"), "test-core").unwrap();
+        let listener = tokio::net::UnixListener::bind(&profile.socket).unwrap();
+        let core = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            drop(listener);
+            let mut stream = BufReader::new(stream);
+            for (method, result) in [
+                (
+                    "hello",
+                    json!({"version": CORE_VERSION, "core": {"id": "test-core"}}),
+                ),
+                (
+                    "terminal.list",
+                    json!({"terminals": [{"address": "t1", "labels": {LABEL: "alpha"}}]}),
+                ),
+                (
+                    "terminal.kill",
+                    json!({"state": "finished", "address": "t1"}),
+                ),
+            ] {
+                let mut request = String::new();
+                stream.read_line(&mut request).await.unwrap();
+                let request: Value = serde_json::from_str(&request).unwrap();
+                assert_eq!(request["method"], method);
+                if method == "terminal.kill" {
+                    assert_eq!(request["params"]["terminal"], "t1");
+                }
+                let reply = json!({"jsonrpc": "2.0", "id": request["id"], "result": result});
+                stream
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+        assert_eq!(profile.kill("alpha").await.unwrap()["state"], "finished");
+        core.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn control_rpc_reports_the_core_error_kind() {
+        let (client, server) = UnixStream::pair().unwrap();
+        let reply = tokio::spawn(async move {
+            let mut server = BufReader::new(server);
+            let mut request = String::new();
+            server.read_line(&mut request).await.unwrap();
+            server
+                .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"core busy\",\"data\":{\"kind\":\"unavailable\"}}}\n")
+                .await
+                .unwrap();
+        });
+        let error = call(
+            &mut BufReader::new(client),
+            "server.stop",
+            json!({}),
+            RPC_TIMEOUT,
+        )
+        .await
+        .unwrap_err();
+        reply.await.unwrap();
+        assert_eq!(error.to_string(), "server.stop: unavailable");
     }
 }
