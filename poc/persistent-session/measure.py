@@ -47,11 +47,23 @@ def measure(binary, directory, persistent, send, visible):
 
     output = directory / "input"
 
-    def key_sample():
+    def key_sample(*, retry=False):
         output.unlink(missing_ok=True)
         sent = time.monotonic_ns()
         send(app.pid, 0)
-        wait_for(output.is_file, "試行のキー応答がない", seconds=3)
+        next_probe = sent + 50_000_000
+
+        def acknowledged():
+            nonlocal next_probe
+            if output.is_file():
+                return True
+            now = time.monotonic_ns()
+            if retry and now >= next_probe:
+                send(app.pid, 0)
+                next_probe = now + 50_000_000
+            return False
+
+        wait_for(acknowledged, "試行のキー応答がない", seconds=3)
         received, grid = output.read_text().split(" ", 1)
         assert int(received) >= sent
         return (int(received) - sent) / 1e6, grid
@@ -67,15 +79,12 @@ def measure(binary, directory, persistent, send, visible):
         started = time.monotonic()
         operation = marker()
         if persistent:
-            terminal = profile.cli("run", operation, *argv)
+            profile.cli("run", operation, *argv)
         app = launch()
         wait_for(lambda: visible(app.pid), "ウィンドウが表示されない")
         window_ms = (time.monotonic() - started) * 1000
         wait_for((directory / "ready").is_file, "PTYが起動しない")
-        if persistent:
-            wait_for(lambda: profile.rpc("terminal.get", terminal=terminal["address"])["cols"] != 106,
-                     "アタッチが完了しない")
-        first, grid = key_sample()
+        first, grid = key_sample(retry=True)
         usable_ms = (time.monotonic() - started) * 1000
         core = profile.socket if persistent else wait_for(baseline_core, "基準coreを特定できない")
         stats = MAC["idle"]([app.pid], core)
@@ -99,9 +108,7 @@ def measure(binary, directory, persistent, send, visible):
             warm_started = time.monotonic()
             app = launch()
             wait_for(lambda: visible(app.pid), "ウィンドウが表示されない")
-            wait_for(lambda: profile.rpc("terminal.get", terminal=terminal["address"])["cols"] != 200,
-                     "再アタッチが完了しない")
-            key_sample()
+            key_sample(retry=True)
             stats["warm_usable_ms"] = round((time.monotonic() - warm_started) * 1000, 2)
             QUIT["quit_application"](app.pid)
             assert app.wait(timeout=15) == 0
