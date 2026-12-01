@@ -56,7 +56,12 @@ impl Render for BrowserRoot {
 mod mac {
     use super::*;
     use block2::RcBlock;
-    use objc2::{MainThreadMarker, rc::Retained, runtime::AnyObject, sel};
+    use objc2::{
+        MainThreadMarker,
+        rc::Retained,
+        runtime::{AnyObject, Sel},
+        sel,
+    };
     use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSView};
     use std::ptr::NonNull;
     use url::Url;
@@ -122,14 +127,6 @@ mod mac {
                 .build_as_child(window)
         }
 
-        fn terminal_focus(&self, window: &mut Window, cx: &mut App) -> wry::Result<()> {
-            if let Some(web) = &self.web {
-                web.focus_parent()?;
-            }
-            window.focus(&self.terminal.read(cx).focus_handle);
-            Ok(())
-        }
-
         fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
             self.status = "";
             if let Err(error) = self.run(command, window, cx) {
@@ -156,7 +153,11 @@ mod mac {
                     self.visible = true;
                 }
                 Command::Hide | Command::Destroy => {
-                    self.terminal_focus(window, cx)?;
+                    focus_terminal(
+                        self.web.as_deref(),
+                        &self.terminal.read(cx).focus_handle,
+                        window,
+                    )?;
                     if let Some(web) = &self.web {
                         web.set_visible(false)?;
                     }
@@ -166,7 +167,11 @@ mod mac {
                         self.web = None;
                     }
                 }
-                Command::Terminal => self.terminal_focus(window, cx)?,
+                Command::Terminal => focus_terminal(
+                    self.web.as_deref(),
+                    &self.terminal.read(cx).focus_handle,
+                    window,
+                )?,
                 _ => {
                     let Some(web) = self.web.as_ref().filter(|_| self.visible) else {
                         return Ok(());
@@ -188,8 +193,17 @@ mod mac {
                                 self.status = "起動時と同じオリジンのURLをコピーしてください";
                             }
                         }
-                        Command::Back => web.evaluate_script("history.back()")?,
-                        Command::Forward => web.evaluate_script("history.forward()")?,
+                        Command::Back | Command::Forward => {
+                            let native = web.webview();
+                            // Native history runs on the AppKit thread and is owned by WKWebView.
+                            unsafe {
+                                if matches!(command, Command::Back) {
+                                    native.goBack();
+                                } else {
+                                    native.goForward();
+                                }
+                            }
+                        }
                         Command::Reload => web.reload()?,
                         _ => unreachable!(),
                     }
@@ -197,6 +211,54 @@ mod mac {
             }
             Ok(())
         }
+    }
+
+    fn focus_terminal(
+        web: Option<&WebView>,
+        focus: &FocusHandle,
+        window: &mut Window,
+    ) -> wry::Result<()> {
+        if let Some(web) = web {
+            web.focus_parent()?;
+        }
+        window.focus(focus);
+        Ok(())
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum WebKeyAction {
+        Quit,
+        ReturnToTerminal,
+        Edit(Sel),
+        CommandKeyDown,
+        PassThrough,
+    }
+
+    fn classify_web_key(flags: NSEventModifierFlags, chars: Option<&str>) -> WebKeyAction {
+        let flags = flags
+            & NSEventModifierFlags::DeviceIndependentFlagsMask
+            & !NSEventModifierFlags::CapsLock;
+        let command_key = (flags == NSEventModifierFlags::Command)
+            .then(|| chars.map(str::to_ascii_lowercase))
+            .flatten();
+        if command_key.as_deref() == Some("q") {
+            return WebKeyAction::Quit;
+        }
+        if flags == (NSEventModifierFlags::Control | NSEventModifierFlags::Option)
+            && chars == Some(TERMINAL_KEY)
+        {
+            return WebKeyAction::ReturnToTerminal;
+        }
+        if flags.contains(NSEventModifierFlags::Command) {
+            return match command_key.as_deref() {
+                Some("a") => WebKeyAction::Edit(sel!(selectAll:)),
+                Some("c") => WebKeyAction::Edit(sel!(copy:)),
+                Some("v") => WebKeyAction::Edit(sel!(paste:)),
+                Some("x") => WebKeyAction::Edit(sel!(cut:)),
+                _ => WebKeyAction::CommandKeyDown,
+            };
+        }
+        WebKeyAction::PassThrough
     }
 
     struct KeyMonitor(Retained<AnyObject>);
@@ -232,27 +294,23 @@ mod mac {
                     return event.as_ptr();
                 };
 
-                let flags = key.modifierFlags() & NSEventModifierFlags::DeviceIndependentFlagsMask;
-                let command_key = (flags == NSEventModifierFlags::Command)
-                    .then(|| {
-                        key.charactersIgnoringModifiers()
-                            .map(|value| value.to_string())
-                    })
-                    .flatten();
+                let chars = key
+                    .charactersIgnoringModifiers()
+                    .map(|value| value.to_string());
+                let action = classify_web_key(key.modifierFlags(), chars.as_deref());
                 // Quit is app-wide even while AppKit owns the browser's keyboard focus.
-                if command_key.as_deref() == Some("q") {
+                if action == WebKeyAction::Quit {
                     let _ = app.update(|cx| shutdown_state.request_quit(cx));
                     return std::ptr::null_mut();
                 }
 
-                let return_to_terminal = key.keyCode() == 21
-                    && flags == (NSEventModifierFlags::Control | NSEventModifierFlags::Option);
                 let handled = app
                     .update(|cx| {
                         handle
                             .update(cx, |_, window, _| {
-                                if return_to_terminal && web.focus_parent().is_ok() {
-                                    window.focus(&focus);
+                                if action == WebKeyAction::ReturnToTerminal
+                                    && focus_terminal(Some(&web), &focus, window).is_ok()
+                                {
                                     return true;
                                 }
                                 if focus.is_focused(window) {
@@ -269,23 +327,19 @@ mod mac {
 
                 // Child Wry views decline AppKit key equivalents. Deliver Command
                 // combinations to the focused WebKit responder before GPUI sees them.
-                if flags.contains(NSEventModifierFlags::Command) {
-                    let edit = match command_key.as_deref() {
-                        Some("a") => Some(sel!(selectAll:)),
-                        Some("c") => Some(sel!(copy:)),
-                        Some("v") => Some(sel!(paste:)),
-                        Some("x") => Some(sel!(cut:)),
-                        _ => None,
-                    };
-                    if let Some(edit) = edit {
+                match action {
+                    WebKeyAction::Edit(edit) => {
                         // These selectors use the standard AppKit action signature.
                         unsafe { responder.tryToPerform_with(edit, None) };
-                    } else {
-                        responder.keyDown(key);
+                        std::ptr::null_mut()
                     }
-                    return std::ptr::null_mut();
+                    WebKeyAction::CommandKeyDown => {
+                        responder.keyDown(key);
+                        std::ptr::null_mut()
+                    }
+                    WebKeyAction::PassThrough | WebKeyAction::ReturnToTerminal => event.as_ptr(),
+                    WebKeyAction::Quit => unreachable!(),
                 }
-                event.as_ptr()
             });
             // The monitor either returns the same live event or consumes it with null.
             unsafe {
@@ -316,21 +370,23 @@ mod mac {
         Reload,
     }
 
-    const COMMANDS: [(&str, Command); 9] = [
-        ("表示", Command::Show),
-        ("非表示", Command::Hide),
-        ("破棄", Command::Destroy),
-        ("端末", Command::Terminal),
-        ("ページ", Command::Page),
-        ("URL貼付", Command::Url),
-        ("戻る", Command::Back),
-        ("進む", Command::Forward),
-        ("再読込", Command::Reload),
+    const TERMINAL_KEY: &str = "4";
+
+    const COMMANDS: [(&str, &str, Command); 9] = [
+        ("1", "表示", Command::Show),
+        ("2", "非表示", Command::Hide),
+        ("3", "破棄", Command::Destroy),
+        (TERMINAL_KEY, "端末", Command::Terminal),
+        ("5", "ページ", Command::Page),
+        ("6", "URL貼付", Command::Url),
+        ("7", "戻る", Command::Back),
+        ("8", "進む", Command::Forward),
+        ("9", "再読込", Command::Reload),
     ];
 
     pub(super) fn bind_keys(cx: &mut App) {
-        cx.bind_keys(COMMANDS.iter().enumerate().map(|(i, (_, command))| {
-            KeyBinding::new(&format!("ctrl-alt-{}", i + 1), *command, Some("BrowserPoc"))
+        cx.bind_keys(COMMANDS.iter().map(|(key, _, command)| {
+            KeyBinding::new(&format!("ctrl-alt-{key}"), *command, Some("BrowserPoc"))
         }));
     }
 
@@ -356,7 +412,7 @@ mod mac {
                         .flex_none()
                         .items_center()
                         .gap_1()
-                        .children(COMMANDS.into_iter().map(|(label, command)| {
+                        .children(COMMANDS.into_iter().map(|(_, label, command)| {
                             div()
                                 .id(label)
                                 .w(px(76.0))
@@ -424,6 +480,7 @@ mod mac {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use std::collections::HashSet;
 
         #[test]
         fn accepts_only_the_configured_loopback_origin() {
@@ -443,6 +500,83 @@ mod mac {
             ] {
                 assert!(same_origin(denied, &initial).is_none(), "{denied}");
             }
+        }
+
+        #[test]
+        fn classifies_shortcuts_with_and_without_caps_lock() {
+            let cmd = NSEventModifierFlags::Command;
+            let caps = NSEventModifierFlags::CapsLock;
+            let shift = NSEventModifierFlags::Shift;
+            let ctrl_opt = NSEventModifierFlags::Control | NSEventModifierFlags::Option;
+
+            assert_eq!(classify_web_key(cmd, Some("q")), WebKeyAction::Quit);
+            assert_eq!(classify_web_key(cmd | caps, Some("Q")), WebKeyAction::Quit);
+            assert_eq!(
+                classify_web_key(cmd | shift, Some("Q")),
+                WebKeyAction::CommandKeyDown
+            );
+
+            assert_eq!(
+                classify_web_key(ctrl_opt, Some("4")),
+                WebKeyAction::ReturnToTerminal
+            );
+            assert_eq!(
+                classify_web_key(ctrl_opt | caps, Some("4")),
+                WebKeyAction::ReturnToTerminal
+            );
+            assert_eq!(
+                classify_web_key(ctrl_opt, Some("5")),
+                WebKeyAction::PassThrough
+            );
+            assert_eq!(
+                classify_web_key(ctrl_opt | shift, Some("4")),
+                WebKeyAction::PassThrough
+            );
+
+            for (lower, upper, selector) in [
+                ("a", "A", sel!(selectAll:)),
+                ("c", "C", sel!(copy:)),
+                ("v", "V", sel!(paste:)),
+                ("x", "X", sel!(cut:)),
+            ] {
+                assert_eq!(
+                    classify_web_key(cmd, Some(lower)),
+                    WebKeyAction::Edit(selector)
+                );
+                assert_eq!(
+                    classify_web_key(cmd | caps, Some(upper)),
+                    WebKeyAction::Edit(selector)
+                );
+            }
+
+            assert_eq!(
+                classify_web_key(cmd, Some("z")),
+                WebKeyAction::CommandKeyDown
+            );
+            assert_eq!(
+                classify_web_key(cmd | shift, Some("Z")),
+                WebKeyAction::CommandKeyDown
+            );
+
+            assert_eq!(
+                classify_web_key(NSEventModifierFlags::empty(), Some("a")),
+                WebKeyAction::PassThrough
+            );
+            assert_eq!(
+                classify_web_key(NSEventModifierFlags::Control, Some("g")),
+                WebKeyAction::PassThrough
+            );
+            assert_eq!(classify_web_key(cmd, None), WebKeyAction::CommandKeyDown);
+        }
+
+        #[test]
+        fn terminal_shortcut_matches_commands_table() {
+            assert!(
+                COMMANDS.contains(&(TERMINAL_KEY, "端末", Command::Terminal)),
+                "TERMINAL_KEY must stay aligned with COMMANDS"
+            );
+            let unique_keys: HashSet<&str> = COMMANDS.iter().map(|(key, _, _)| *key).collect();
+            assert_eq!(unique_keys.len(), COMMANDS.len());
         }
     }
 }

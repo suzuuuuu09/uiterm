@@ -28,7 +28,7 @@ LinuxのGPUI 0.2.2はWayland接続を `Connection::connect_to_env` で開き、G
 
 - PoCのトップレベル遷移は起動時に指定した `http://127.0.0.1[:port]` と同じオリジン（ポート省略時は80）に限定する。資格情報付きURL、別ポート、外部リンク、ポップアップとダウンロードを拒否する。Webページへ特権IPC、PTY、コマンド実行、ローカルファイル用プロトコルを公開しない。遷移フィルターはサブリソース通信の遮断には使えない。同梱のHTTPサーバーはCSPでページの外向き通信を制限する。ローカルサーバーの出所は利用者が確認する。
 - WKWebViewは `nonPersistent` データストアを使う。同じビューを非表示にして再表示するとページを保持する。製品化する際は、端末のセッションIDとブラウザのプロファイルIDを独立させ、ビュー間のCookie・ストレージ共有、消去の契約、プロセスのクラッシュ復旧を確認する。[AppleのデータストアAPI](https://developer.apple.com/documentation/webkit/wkwebsitedatastore/nonpersistent())
-- 権限はWryのコールバックで拒否する。入力ファイル選択、ドラッグ操作、外部アプリ起動、ダウンロード、共有、許可ポリシーが各エンジンで同じように機能するかは製品化前に個別に検証する。HTTPSを扱う場合は証明書エラーを既定で拒否し、ユーザー操作による外部ブラウザへの引き渡しを設計する。PoCはHTTPの同梱ページを対象にしたため、TLSエラー時の実機検証は未実施。[Wryの権限とナビゲーションAPI](https://github.com/tauri-apps/wry/blob/wry-v0.57.4/src/lib.rs)
+- macOSではカメラ・マイクの要求をWryのコールバックで拒否する。アップロード用のファイル選択はWryが別のAppKitデリゲートでシステムの選択ダイアログを開き、ユーザーが選択したファイルをページに渡す。ドラッグ操作、外部アプリ起動、ダウンロード、共有、権限ポリシーは製品化前に各エンジンで確認する。HTTPSを扱う場合は証明書エラーを既定で拒否し、ユーザー操作による外部ブラウザへの引き渡しを設計する。PoCはHTTPの同梱ページを対象にしたため、TLSエラー時の実機検証は未実施。[Wryの権限とナビゲーションAPI](https://github.com/tauri-apps/wry/blob/wry-v0.57.4/src/lib.rs)
 - Linuxでは固定nixpkgs `2786a2a72088ecf32aea5b3ec52099e6a7cff78f` の `webkitgtk_4_1` が2.54.2、GTK 3が3.24.52、bubblewrapが0.13.1。x86_64-linuxのバイナリキャッシュで、WebKitGTKの出力はNAR 175.6 MiB、依存を含む全クロージャーは837.4 MiB（圧縮275.3 MiB）。既存のシステムと共有される依存を含む値。WebKitとGTKなどの依存にはBSD系・LGPL系等のライセンスが含まれ、配布形態に応じて各ファイルの通知・ソース提供条件を確認する。Nixロックの更新時はWebKitGTKのセキュリティ更新とbubblewrapによる隔離の有効化を確認する。[nixpkgsの定義](https://github.com/NixOS/nixpkgs/blob/2786a2a72088ecf32aea5b3ec52099e6a7cff78f/pkgs/by-name/we/webkitgtk_6_0/package.nix)、[WebKitGTKのセキュリティ情報](https://webkitgtk.org/security.html)
 
 ## macOSの再現手順
@@ -54,7 +54,7 @@ nix develop --command env HOME="$qa/home" XDG_CONFIG_HOME="$qa/config" \
 
 上部の「表示」でブラウザを初めて生成する。「非表示」でそのビューを維持し、「破棄」で取り外す。「ページ」またはその入力欄をクリックするとWebViewへ移り、「端末」、左の端末のクリック、またはControl＋Option＋4で端末へ戻る。端末フォーカス中はControl＋Option＋1〜9が操作バーの左から順に対応する。URLは同じオリジンのURLをコピーし「URL貼付」で入力する。起動URLが無効な場合は標準エラーに案内を出し、端末を起動する。
 
-1. 同梱ページの1・2をTabで選び、Returnで開く。「戻る」「進む」「再読込」でパスとページ内のカウンターを確認する。
+1. 同梱ページの1・2をTabで選び、Returnで開く。「戻る」「進む」「再読込」でパスとページ内のカウンターを確認する。戻る・進むはWKWebViewの履歴APIを使う。
 2. Webの入力欄でASCIIと日本語を入力し、変換中の表示・確定・キャンセルを確認する。IMEのテストには標準日本語入力とmacSKKを用いる。Web入力中に端末の内容と選択が変わらないことを確認する。Control＋Option＋4で戻り、端末側でも入力する。
 3. 左右の領域を表示したままウィンドウ寸法を変える。WebのスクロールとGPUI端末の表示が独立し、ブラウザが操作バーにかぶらないことを確認する。
 4. 表示・非表示・破棄・再生成を繰り返す。Web入力欄にフォーカスして⌘Qで終了し、別の起動ではウィンドウの閉じるボタンでも終了する。後述の計測スクリプトでも終了コードと残存プロセスを記録する。
@@ -65,9 +65,9 @@ nix develop --command env HOME="$qa/home" XDG_CONFIG_HOME="$qa/config" \
 | --- | --- |
 | ローカルHTTP、URL入力、戻る・進む・再読み込み | URL貼付で `/first` から `/second` へ遷移。戻る・進むでパスが変わり、再読込でページ内カウンターが0に戻った |
 | 配置、リサイズ、スクロール、HiDPI | 内蔵Retina上で幅を変えても右半分に追従し、ブラウザをスクロールして末尾を表示できた。混在DPIの外部ディスプレイは未検証 |
-| キーボードとフォーカス | TabとReturnでリンクを操作できた。Web入力欄でのASCII入力とWeb側のキー操作中は端末に入力されず、端末のクリックまたはControl＋Option＋4で復帰できた |
+| キーボードとフォーカス | TabとReturnでリンクを操作できた。Web入力欄でのASCII入力とWeb側のキー操作中は端末に入力されず、端末のクリックまたはControl＋Option＋4で復帰できた。Caps Lockビット付きのキーイベントでも復帰と⌘Qでの終了を確認 |
 | クリップボード | Web入力欄で⌘V・⌘A・⌘Cを使い、テスト文字列を貼り付け、選択、コピーできた。端末の表示・選択には変化がなかった |
-| 日本語IME | 標準日本語入力とmacSKKでWeb入力欄に「日本語」を確定。同じ変換を端末でも確認。標準日本語入力は検証の間だけ有効にし、元の入力ソースへ戻した |
+| 日本語IME | 標準日本語入力とmacSKKで、Web入力欄の変換前のかなと変換候補の表示を確認。標準IMEはEscape、macSKKはControl＋Gで候補を取り消すと変換前の表示に戻り、PTYへの入力はなかった。両IMEでWeb入力欄と端末への確定も確認した。標準日本語入力は検証の間だけ有効にし、元の入力ソースへ戻した |
 | ウィンドウ終了 | 閉じるボタンとWeb入力欄にフォーカスした状態での⌘Qで終了コード0。計測時の残存プロセスは性能計測の結果を参照 |
 
 初期実装では、Web入力欄をクリックした後もGPUI側の端末にフォーカスが残り、⌘Aが端末のActionを実行した。PoC側のAppKitイベントモニターは、対象ウィンドウでWKWebViewがファーストレスポンダーを持つ場合に、GPUIの端末フォーカスを解除する。Control＋Option＋4はこの状態からAppKitとGPUIの双方を端末へ戻す。Wryの子WebViewが処理しないCommandキーの編集操作は、AppKitの編集ActionをWebのレスポンダーに渡す。WebViewフォーカス中の⌘Qも、端末と同じ終了処理を要求する。アプリ共通ショートカットとの共存は製品化前の設計課題。[Wryの子WebViewのキー処理](https://github.com/tauri-apps/wry/blob/wry-v0.57.4/src/wkwebview/class/wry_web_view.rs)
@@ -76,21 +76,38 @@ nix develop --command env HOME="$qa/home" XDG_CONFIG_HOME="$qa/config" \
 
 ARM64・x86_64 LinuxのNix開発シェルを `nix flake check --no-build --all-systems --no-write-lock-file` で評価した。NixOS機がオフラインだったため、Linuxのビルド、Hyprland実機、Fcitx5/Mozc、分数スケール、性能は未検証。
 
+Hyprlandのセッション内で、元のWaylandソケットを絶対パスで指定し、検証用のHOMEとXDGへ切り替える。
+
 ```sh
 nix develop --command cargo build --locked --release \
   --manifest-path src-gpui/Cargo.toml --features browser-poc
-nix develop --command env -u DISPLAY WAYLAND_DEBUG=client \
-  UITERM_BROWSER_POC_URL=http://127.0.0.1:8765/first \
-  ./src-gpui/target/release/uiterm --minimal --cmd /bin/cat
+case "${WAYLAND_DISPLAY:?Hyprlandのセッション内で実行してください}" in
+  /*) qa_wayland="$WAYLAND_DISPLAY" ;;
+  *) qa_wayland="${XDG_RUNTIME_DIR:?}/$WAYLAND_DISPLAY" ;;
+esac
+qa="$(mktemp -d /tmp/uiterm-browser-wayland.XXXXXX)"
+mkdir -m 700 "$qa/home" "$qa/config" "$qa/data" "$qa/cache" "$qa/runtime" "$qa/state"
+
+run_qa() {
+  nix develop --command env -u DISPLAY -u WAYLAND_DEBUG \
+    HOME="$qa/home" XDG_CONFIG_HOME="$qa/config" XDG_DATA_HOME="$qa/data" \
+    XDG_CACHE_HOME="$qa/cache" XDG_RUNTIME_DIR="$qa/runtime" XDG_STATE_HOME="$qa/state" \
+    WAYLAND_DISPLAY="$qa_wayland" UITERM_BROWSER_POC_URL=http://127.0.0.1:8765/first \
+    "$@" ./src-gpui/target/release/uiterm --minimal --cmd /bin/cat
+}
+
+run_qa WAYLAND_DEBUG=client
 ```
 
-Hyprlandのセッション内から実行し、`hyprctl clients -j` の対象PIDで `xwayland: false`、Waylandトレースで `wl_compositor.create_surface` と `xdg_wm_base.get_xdg_surface` を確認する。PoCはWaylandハンドルを検出すると `native Wayland handle has no GTK container; terminal only` を出し、端末を起動する。実機で端末のFcitx5/Mozc、コピー・ペースト、分数スケールでのリサイズを確認する。独立したGTK版のWebKitGTKアプリでも同じセッションで `GDK_BACKEND=wayland` と `xwayland: false` を確認すれば、GTK内での動作とGPUIへの埋め込みの制約を切り分けられる。
+この起動では入力せず、`hyprctl clients -j` の対象PIDで `xwayland: false`、Waylandトレースで `wl_compositor.create_surface` と `xdg_wm_base.get_xdg_surface` を確認して閉じる。PoCはWaylandハンドルを検出すると `native Wayland handle has no GTK container; terminal only` を出し、端末を起動する。
+
+`run_qa` でトレースを無効にして起動し直し、Fcitx5/Mozc、コピー・ペースト、分数スケールでのリサイズを確認する。WaylandトレースにはIMEの文字列が含まれ得るため、IME確認時は無効にする。独立したGTK版のWebKitGTKアプリでも同じセッションで `GDK_BACKEND=wayland` と `xwayland: false` を確認すれば、GTK内での動作とGPUIへの埋め込みの制約を切り分けられる。
 
 ## 性能計測
 
 計測対象は基準コミットの端末単体、機能付きバイナリのPoC無効、PoC有効の未作成・表示・非表示・破棄3回。リポジトリの固定Nix環境を使い、どちらのバイナリもリリース設定でビルドした。PoC有効時は起動後に表示操作を行うため、起動時間はWebView生成前の値。表示操作からページ読み込み完了までは別に測定した。
 
-端末はMenlo、カーソル点滅なし、ウィンドウ482×907ポイント。入力時のグリッドは端末単体・無効で55×48、未作成・非表示・破棄で55×46、表示中は26×46。測定器は各段階でCPUとRSSを3回取得し、合成した20回のキー入力を送る。入力遅延はCoreGraphicsイベント生成直前からPTYのテストコマンドの `read` 完了まで。描画完了や物理キーの遅延は含まない。
+端末はMenlo、カーソル点滅なし、ウィンドウ482×907ポイント。入力時のグリッドは端末単体・無効で55×48、未作成・非表示・破棄で55×46、表示中は26×46。端末単体とPoC無効は同じグリッドで比較できる。PoC有効時は配置に伴うグリッド変更の影響も含むため、表示状態による差からWebView単体の負荷は切り分けられない。測定器は各段階でCPUとRSSを3回取得し、合成した20回のキー入力を送る。入力遅延はCoreGraphicsイベント生成直前からPTYのテストコマンドの `read` 完了まで。描画完了や物理キーの遅延は含まない。
 
 CPUは `ps` の瞬時推定値の合計で、測定初期には起動負荷の影響が残る。RSSはアプリと子孫、隔離ソケットに紐付くcore、試行中に現れたWebKit XPCプロセスを合算する。macOSではXPCの親PIDはlaunchdなので、開始前との差分で加えた。別アプリが同時に生成したWebKitプロセスを区別できない。RSSには共有ページの重複があり、物理メモリ使用量とは異なる。
 
@@ -128,4 +145,4 @@ nix develop --command python3 poc/browser/measure.py \
 
 ブラウザ未作成の全試行で新規WebKit XPCは0件だった。無効時のRSS中央値の差は0.20 MiB。起動時間と入力遅延の中央値に目立った悪化は見られなかった。PoC有効・未作成時の入力p95は基準の7.77 msに対して9.06 msだった。試行数と実行順の制約があり、入力遅延の裾への影響は判断できない。既定のビルドにはPoC機能とWebKitへのリンクが入らない。
 
-表示・非表示中は未作成より約115 MiB増え、非表示でもWebContent・Networking・GPUが残った。破棄後のサンプルではWebContentとNetworkingが消えた。GPUプロセスは27標本すべてで残り、RSSは破棄前より下がったが未作成時の水準には戻らなかった。破棄1回目から3回目にかけてRSS中央値が積み上がる傾向は見られなかった。初回計測では、アプリ終了2秒後に親子関係・ソケット所有・WebKitの差分から観測できた残存プロセスは全9試行で0件だった。現在の計測スクリプトは、試行中に観測したプロセスのPID・開始時刻・実行ファイルも保持し、終了後に親が変わったプロセスの残存を確認する。修正後に各起動条件を1試行ずつ再実行し、終了2秒後の残存は3試行とも0件だった。製品化する場合は破棄後の長時間計測と、同一条件での起動・入力p95の再測定が必要になる。
+表示・非表示中は未作成より約115 MiB増え、非表示でもWebContent・Networking・GPUが残った。破棄後のサンプルではWebContentとNetworkingが消えた。GPUプロセスは27標本すべてで残り、RSSは破棄前より下がったが未作成時の水準には戻らなかった。破棄1回目から3回目にかけてRSS中央値が積み上がる傾向は見られなかった。初回計測では、アプリ終了2秒後に親子関係・ソケット所有・WebKitの差分から観測できた残存プロセスは全9試行で0件だった。現在の計測スクリプトは、試行中に観測したプロセスのPID・開始時刻・実行ファイルも保持し、終了後に親が変わったプロセスの残存を確認する。修正後に各起動条件を1試行ずつ再実行し、終了2秒後の残存は3試行とも0件だった（[修正後の生データ](browser-macos-review.jsonl)）。製品化する場合は破棄後の長時間計測と、同一条件での起動・入力p95の再測定が必要になる。
