@@ -10,6 +10,7 @@ description = "uiterm native terminal"
 # Allow building on macOS with Xcode Command Line Tools (without full Xcode's xcrun metal).
 default = ["runtime_shaders"]
 runtime_shaders = ["gpui/runtime_shaders"]
+browser-poc = ["dep:block2", "dep:objc2", "dep:objc2-app-kit", "dep:raw-window-handle", "dep:url", "dep:wry"]
 
 [dependencies]
 ghostty-vt = { version = "0.9.0", default-features = false }
@@ -31,6 +32,17 @@ tokio = { version = "1", features = [
 ] }
 unicode-segmentation = "1.12"
 unicode-width = "0.2"
+
+[dependencies.raw-window-handle]
+version = "=0.6.2"
+optional = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = { version = "=0.6.2", optional = true }
+objc2 = { version = "=0.6.5", optional = true }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSEvent", "NSResponder", "NSView", "NSWindow", "block2"], optional = true }
+wry = { version = "=0.57.4", default-features = false, optional = true }
+url = { version = "=2.5.9", optional = true }
 
 [dev-dependencies]
 gpui = { version = "0.2.2", features = ["test-support"] }

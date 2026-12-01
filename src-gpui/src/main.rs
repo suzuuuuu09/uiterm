@@ -1,6 +1,9 @@
 #[cfg(test)]
 mod action_tests;
 mod actions;
+#[cfg(feature = "browser-poc")]
+#[path = "../../poc/browser/view.rs"]
+mod browser_poc;
 mod diagnostics;
 mod fonts;
 
@@ -2214,12 +2217,21 @@ fn main() {
         match live_setup {
             Some((style, metrics)) => {
                 let live_shutdowns = shutdown_state.clone();
-                cx.open_window(window_opts, move |window, cx| {
+                let terminal = move |window: &mut Window, cx: &mut App| {
                     cx.new(|cx| {
                         LiveTerminalView::new(cfg_clone, style, metrics, live_shutdowns, window, cx)
                     })
-                })
-                .expect("open live GPUI terminal window");
+                };
+
+                #[cfg(feature = "browser-poc")]
+                if let Some(origin) = std::env::var_os("UITERM_BROWSER_POC_URL") {
+                    browser_poc::open(cx, window_opts, terminal, origin);
+                    cx.activate(true);
+                    return;
+                }
+
+                cx.open_window(window_opts, terminal)
+                    .expect("open live GPUI terminal window");
             }
             _ => {
                 cx.open_window(window_opts, |window, cx| {
