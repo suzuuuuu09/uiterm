@@ -115,6 +115,25 @@ fn key_dispatch_preserves_copy_ime_and_pty_fallbacks(cx: &mut gpui::TestAppConte
 }
 
 #[gpui::test]
+fn persistent_terminal_restart_explains_why_it_is_unavailable(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = terminal_window(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.config.persistent = Some(Selection {
+                profile: "test".into(),
+                operation: "terminal".into(),
+            });
+            view.invoke_action(TerminalAction::Restart, false, window, cx);
+            let (_, message, _) = view.action_error.as_ref().expect("restart feedback");
+            assert_eq!(
+                message.text(locale::Locale::Japanese),
+                "永続セッションでは再起動できません"
+            );
+        });
+    });
+}
+
+#[gpui::test]
 fn shortcuts_do_not_execute_while_starting_or_when_terminal_loses_focus(
     cx: &mut gpui::TestAppContext,
 ) {

@@ -909,7 +909,7 @@ impl LiveTerminalView {
 
         match action {
             Restart if self.config.persistent.is_some() => {
-                return Err((ActionMessage::CannotReconnect, None));
+                return Err((ActionMessage::CannotRestartPersistentSession, None));
             }
             Restart => self.start_session(true, cx),
             Reconnect => self
