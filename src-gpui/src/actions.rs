@@ -37,6 +37,7 @@ pub enum ActionMessage {
     NoSelection,
     NoConnection,
     CannotReconnect,
+    CannotRestartPersistentSession,
     EmptyClipboard,
     PasteFailed,
     ReconnectFailed,
@@ -57,6 +58,10 @@ impl ActionMessage {
             CannotReconnect => locale.label(
                 "No session to reconnect",
                 "再接続できるセッションがありません",
+            ),
+            CannotRestartPersistentSession => locale.label(
+                "Restart is unavailable for persistent sessions",
+                "永続セッションでは再起動できません",
             ),
             EmptyClipboard => {
                 locale.label("No clipboard text", "クリップボードにテキストがありません")

@@ -53,6 +53,7 @@ use renderer::{
     RowShapeCache, measure_cell_metrics, paint_terminal_frame,
 };
 use settings::{DEFAULT_THEME, MAX_SCROLLBACK_LINES, MIN_SCROLLBACK_LINES, VtSettings};
+use uiterm::persistent::{self, Selection};
 use vt::{MAX_GRID_DIMENSION, VtTerminal, current_rss_mib, make_10k_payload};
 
 actions!(
@@ -219,6 +220,7 @@ struct CliConfig {
     wrap_iutf8: bool,
     cmd_argv: Option<Vec<String>>,
     scenario: BenchScenario,
+    persistent: Option<Selection>,
 }
 
 impl CliConfig {
@@ -234,10 +236,23 @@ impl CliConfig {
         let mut wrap_iutf8 = true;
         let mut cmd_argv: Option<Vec<String>> = None;
         let mut scenario = BenchScenario::ScrollStream;
+        let mut persistent = None;
 
         let mut i = 1usize;
         while i < args.len() {
             match args[i].as_str() {
+                "--persistent-session" => {
+                    if let Some([profile, operation]) = args.get(i + 1..i + 3) {
+                        persistent = Some(Selection {
+                            profile: profile.clone(),
+                            operation: operation.clone(),
+                        });
+                        i += 2;
+                    } else {
+                        eprintln!("uiterm: --persistent-session requires PROFILE and NAME");
+                        std::process::exit(2);
+                    }
+                }
                 "--probe-fonts" => mode = RunMode::ProbeFonts,
                 "--probe-ui" => mode = RunMode::ProbeUi,
                 "--bench-window" => mode = RunMode::BenchWindow,
@@ -383,6 +398,7 @@ impl CliConfig {
             wrap_iutf8,
             cmd_argv,
             scenario,
+            persistent,
         }
     }
 }
@@ -555,8 +571,12 @@ impl LiveTerminalView {
         };
 
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let persistent = self.config.persistent.clone();
         self.startup_worker = Some(cx.background_executor().spawn(async move {
-            let result = HerdrGuard::start_live(opts);
+            let result = match persistent {
+                Some(selection) => HerdrGuard::attach_persistent(opts, selection),
+                None => HerdrGuard::start_live(opts),
+            };
             let _ = ready_tx.send(());
             result
         }));
@@ -888,6 +908,9 @@ impl LiveTerminalView {
         use TerminalAction::*;
 
         match action {
+            Restart if self.config.persistent.is_some() => {
+                return Err((ActionMessage::CannotRestartPersistentSession, None));
+            }
             Restart => self.start_session(true, cx),
             Reconnect => self
                 .reattach(window, cx)
@@ -1971,7 +1994,11 @@ impl Render for LiveTerminalView {
         if let Some(info) = &self.session_closed {
             let can_reconnect = self.action_state(window).reconnectable;
             let summary = info.summary(self.locale == locale::Locale::Japanese);
-            let closed_label = self.locale.label("Session closed", "セッション終了");
+            let closed_label = if info.reason == "disconnected" {
+                self.locale.label("Connection lost", "接続切断")
+            } else {
+                self.locale.label("Session closed", "セッション終了")
+            };
             root = root.child(
                 div()
                     .flex()
@@ -1995,7 +2022,9 @@ impl Render for LiveTerminalView {
                             cx,
                         ))
                     })
-                    .child(restart_button()),
+                    .when(self.config.persistent.is_none(), |row| {
+                        row.child(restart_button())
+                    }),
             );
         }
         if self.startup_task.is_some() {
@@ -2024,7 +2053,9 @@ impl Render for LiveTerminalView {
                         self.locale.label("herdr-core error", "herdr-core エラー")
                     ))
                     .when(
-                        self.session_closed.is_none() && self.herdr_guard.is_none(),
+                        self.config.persistent.is_none()
+                            && self.session_closed.is_none()
+                            && self.herdr_guard.is_none(),
                         |row| row.child(restart_button()),
                     ),
             );
@@ -2101,7 +2132,25 @@ fn main() {
     }
 
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|arg| arg == "session") {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("start session control runtime");
+        match runtime.block_on(persistent::command(&args[2..])) {
+            Ok(result) => println!("{result}"),
+            Err(error) => {
+                eprintln!("uiterm: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let cfg = CliConfig::parse(&args);
+    if cfg.persistent.is_some() && cfg.mode != RunMode::LiveTerminal {
+        eprintln!("uiterm: --persistent-session is only available in the terminal window");
+        std::process::exit(2);
+    }
     if cfg.mode == RunMode::BenchVt {
         vt::run_headless_vt_benchmark();
         return;
