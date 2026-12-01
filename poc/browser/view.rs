@@ -8,7 +8,20 @@ pub(super) fn open(
     initial: std::ffi::OsString,
 ) {
     #[cfg(target_os = "macos")]
-    mac::bind_keys(cx);
+    let initial = match initial.to_str().and_then(mac::local_url) {
+        Some(url) => {
+            mac::bind_keys(cx);
+            url
+        }
+        None => {
+            eprintln!(
+                "browser-poc: UITERM_BROWSER_POC_URL must be an HTTP URL on 127.0.0.1; terminal only"
+            );
+            cx.open_window(options, terminal)
+                .expect("open live GPUI terminal window");
+            return;
+        }
+    };
     cx.open_window(options, |window, cx| {
         let terminal = terminal(window, cx);
         let handle = window.window_handle().expect("native GPUI window");
@@ -16,11 +29,7 @@ pub(super) fn open(
         let _ = initial;
         let view: gpui::AnyView = match handle.as_raw() {
             #[cfg(target_os = "macos")]
-            RawWindowHandle::AppKit(_) => {
-                let initial = mac::local_url(&initial.to_string_lossy())
-                    .expect("UITERM_BROWSER_POC_URL must be http://127.0.0.1:<port>/...");
-                cx.new(|_| mac::Browser::new(terminal, initial)).into()
-            }
+            RawWindowHandle::AppKit(_) => cx.new(|_| mac::Browser::new(terminal, initial)).into(),
             RawWindowHandle::Wayland(_) => {
                 eprintln!("browser-poc: native Wayland handle has no GTK container; terminal only");
                 terminal.into()
@@ -58,7 +67,6 @@ mod mac {
         let url = Url::parse(text.trim()).ok()?;
         (url.scheme() == "http"
             && url.host_str() == Some("127.0.0.1")
-            && url.port().is_some()
             && url.username().is_empty()
             && url.password().is_none())
         .then_some(url)
@@ -136,12 +144,8 @@ mod mac {
                 Command::Show => {
                     if self.web.is_none() {
                         let web = Rc::new(self.create(window)?);
-                        let Some(monitor) = KeyMonitor::new(
-                            &web,
-                            self.terminal.read(cx).focus_handle.clone(),
-                            window,
-                            cx,
-                        ) else {
+                        let Some(monitor) = KeyMonitor::new(&web, &self.terminal, window, cx)
+                        else {
                             self.status = "フォーカス処理を初期化できません";
                             return Ok(());
                         };
@@ -200,10 +204,13 @@ mod mac {
     impl KeyMonitor {
         fn new(
             web: &Rc<WebView>,
-            terminal: FocusHandle,
+            terminal: &Entity<LiveTerminalView>,
             window: &Window,
             cx: &App,
         ) -> Option<Self> {
+            let terminal = terminal.read(cx);
+            let shutdown_state = terminal.shutdown_state.clone();
+            let focus = terminal.focus_handle.clone();
             let handle = window.window_handle();
             let app = cx.to_async();
             let web = Rc::downgrade(web);
@@ -226,6 +233,18 @@ mod mac {
                 };
 
                 let flags = key.modifierFlags() & NSEventModifierFlags::DeviceIndependentFlagsMask;
+                let command_key = (flags == NSEventModifierFlags::Command)
+                    .then(|| {
+                        key.charactersIgnoringModifiers()
+                            .map(|value| value.to_string())
+                    })
+                    .flatten();
+                // Quit is app-wide even while AppKit owns the browser's keyboard focus.
+                if command_key.as_deref() == Some("q") {
+                    let _ = app.update(|cx| shutdown_state.request_quit(cx));
+                    return std::ptr::null_mut();
+                }
+
                 let return_to_terminal = key.keyCode() == 21
                     && flags == (NSEventModifierFlags::Control | NSEventModifierFlags::Option);
                 let handled = app
@@ -233,10 +252,10 @@ mod mac {
                         handle
                             .update(cx, |_, window, _| {
                                 if return_to_terminal && web.focus_parent().is_ok() {
-                                    window.focus(&terminal);
+                                    window.focus(&focus);
                                     return true;
                                 }
-                                if terminal.is_focused(window) {
+                                if focus.is_focused(window) {
                                     window.blur();
                                 }
                                 false
@@ -251,18 +270,12 @@ mod mac {
                 // Child Wry views decline AppKit key equivalents. Deliver Command
                 // combinations to the focused WebKit responder before GPUI sees them.
                 if flags.contains(NSEventModifierFlags::Command) {
-                    let edit = if flags == NSEventModifierFlags::Command {
-                        key.charactersIgnoringModifiers().and_then(|characters| {
-                            match characters.to_string().as_str() {
-                                "a" => Some(sel!(selectAll:)),
-                                "c" => Some(sel!(copy:)),
-                                "v" => Some(sel!(paste:)),
-                                "x" => Some(sel!(cut:)),
-                                _ => None,
-                            }
-                        })
-                    } else {
-                        None
+                    let edit = match command_key.as_deref() {
+                        Some("a") => Some(sel!(selectAll:)),
+                        Some("c") => Some(sel!(copy:)),
+                        Some("v") => Some(sel!(paste:)),
+                        Some("x") => Some(sel!(cut:)),
+                        _ => None,
                     };
                     if let Some(edit) = edit {
                         // These selectors use the standard AppKit action signature.
@@ -413,9 +426,13 @@ mod mac {
         use super::*;
 
         #[test]
-        fn accepts_only_the_explicit_loopback_origin() {
+        fn accepts_only_the_configured_loopback_origin() {
             let initial = local_url("http://127.0.0.1:8765/").unwrap();
             assert!(same_origin("http://127.0.0.1:8765/next?x=1", &initial).is_some());
+            let default = local_url("http://127.0.0.1:80/").unwrap();
+            assert!(same_origin("http://127.0.0.1/next", &default).is_some());
+            assert!(same_origin("http://127.0.0.1:8765/", &default).is_none());
+            assert!(same_origin("http://user:pass@127.0.0.1/", &default).is_none());
             for denied in [
                 "http://127.0.0.1:8766/",
                 "https://127.0.0.1:8765/",

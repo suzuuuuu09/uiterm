@@ -62,6 +62,10 @@ def wait(check, label, seconds=15):
 class Events:
     def __init__(self):
         self.cg = c.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        self.cg.CGPreflightPostEventAccess.argtypes = []
+        self.cg.CGPreflightPostEventAccess.restype = c.c_bool
+        if not self.cg.CGPreflightPostEventAccess():
+            raise SystemExit("実行元のアプリにmacOSのアクセシビリティ権限を許可してください")
         cf = c.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
         self.release = cf.CFRelease
         self.release.argtypes = [c.c_void_p]
@@ -95,11 +99,20 @@ end tell
     return tuple(map(int, output.strip().split(", ")))
 
 
-def resources(bench, pid, socket, before):
+def resources(bench, pid, socket, before, observed, *, after_close=False):
     rows = bench["processes"]()
     roots = bench["socket_roots"](socket)
-    tree = bench["process_ids"](rows, {pid, *roots})
-    xpc = webkit(rows) - before
+    if not after_close:
+        roots.add(pid)
+    tree = bench["process_ids"](rows, roots)
+    xpc = {pid for pid, _, _ in bench["identities"](rows, webkit(rows)) - before}
+    pids = tree | xpc
+    if after_close:
+        survivors = {pid for pid, _, _ in bench["identities"](rows, rows.keys()) & observed}
+        pids.update(bench["process_ids"](rows, survivors))
+    else:
+        observed.update(bench["identities"](rows, pids))
+
     return {
         str(p): {
             "role": rows[p]["binary"].rsplit("/", 1)[-1],
@@ -108,7 +121,7 @@ def resources(bench, pid, socket, before):
             "cpu_percent": rows[p]["cpu_percent"],
             "xpc_delta": p in xpc and p not in tree,
         }
-        for p in sorted(tree | xpc)
+        for p in sorted(pids)
     }
 
 
@@ -132,7 +145,8 @@ def trial(binary, mode, url, bench, shutdown, events):
         if mode == "lifecycle":
             env["UITERM_BROWSER_POC_URL"] = url
 
-        before = webkit(bench["processes"]())
+        initial_rows = bench["processes"]()
+        before = bench["identities"](initial_rows, webkit(initial_rows))
         socket_before = bench["private_core_sockets"]()
         received = root / "received"
         app_log = root / "app"
@@ -160,11 +174,13 @@ def trial(binary, mode, url, bench, shutdown, events):
                     # ANSI virtual keycodes for 1–5 with Control and Option.
                     events.key(app.pid, (18, 19, 20, 21, 23)[index - 1], (1 << 18) | (1 << 19))
 
+                observed = set()
+
                 def stage(name):
                     time.sleep(0.8)
                     samples = []
                     for _ in range(3):
-                        samples.append(resources(bench, app.pid, socket, before))
+                        samples.append(resources(bench, app.pid, socket, before, observed))
                         time.sleep(0.4)
                     latency = []
                     count = len(received.read_text().splitlines())
@@ -217,7 +233,7 @@ def trial(binary, mode, url, bench, shutdown, events):
                 if app.wait(timeout=10) != 0:
                     raise RuntimeError("unexpected app exit status")
                 time.sleep(2)
-                after = resources(bench, app.pid, socket, before)
+                after = resources(bench, app.pid, socket, before, observed, after_close=True)
                 return {
                     "mode": mode, "window_ms": window_ms, "pty_ms": pty_ms,
                     "window_size_points": [width, height],
