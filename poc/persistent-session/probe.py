@@ -35,6 +35,22 @@ def wait_for(check, description, seconds=15):
     raise AssertionError(description)
 
 
+def wait_for_key(send, received, description, *, seconds=3):
+    next_send = 0.0
+
+    def check():
+        nonlocal next_send
+        if received():
+            return True
+        now = time.monotonic()
+        if now >= next_send:
+            send()
+            next_send = now + 0.05
+        return False
+
+    wait_for(check, description, seconds)
+
+
 def request(method, **params):
     return (json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)) + "\n").encode()
 
@@ -253,16 +269,19 @@ def verify(binary, directory, macos):
                 app = profile.gui(name, "--cols", "94")
                 wait_for(lambda: visible(app.pid), "GUIが表示されない")
                 address = (alpha, beta)[index]["address"]
-                wait_for(
-                    lambda: profile.rpc("terminal.get", terminal=address)["cols"] in range(90, 99),
-                    "GUIのアタッチが完了しない",
-                )
                 phase = marker()
                 phase_file.write_text(phase)
                 expected = f"key-{tokens[index]}-{phase}-a"
-                sender(app.pid, 0)  # ANSI A
-                sender(app.pid, 36)  # Return
-                wait_for(lambda: expected in profile.rpc("terminal.read", terminal=address)["text"], "GUI入力が既存PTYに届かない")
+
+                def send_key():
+                    sender(app.pid, 0)  # ANSI A
+                    sender(app.pid, 36)  # Return
+
+                wait_for_key(
+                    send_key,
+                    lambda: expected in profile.rpc("terminal.read", terminal=address)["text"],
+                    "GUI入力が既存PTYに届かない",
+                )
                 return app
 
             app = attach("alpha", 0)

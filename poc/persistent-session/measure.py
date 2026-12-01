@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 
-from probe import BENCH, QUIT, Profile, marker, wait_for
+from probe import BENCH, QUIT, Profile, marker, wait_for, wait_for_key
 
 MAC = runpy.run_path(str(Path(__file__).resolve().parents[1] / "herdr-session-sharing/macos.py"))
 
@@ -50,20 +50,11 @@ def measure(binary, directory, persistent, send, visible):
     def key_sample(*, retry=False):
         output.unlink(missing_ok=True)
         sent = time.monotonic_ns()
-        send(app.pid, 0)
-        next_probe = sent + 50_000_000
-
-        def acknowledged():
-            nonlocal next_probe
-            if output.is_file():
-                return True
-            now = time.monotonic_ns()
-            if retry and now >= next_probe:
-                send(app.pid, 0)
-                next_probe = now + 50_000_000
-            return False
-
-        wait_for(acknowledged, "試行のキー応答がない", seconds=3)
+        if retry:
+            wait_for_key(lambda: send(app.pid, 0), output.is_file, "試行のキー応答がない")
+        else:
+            send(app.pid, 0)
+            wait_for(output.is_file, "試行のキー応答がない", seconds=3)
         received, grid = output.read_text().split(" ", 1)
         assert int(received) >= sent
         return (int(received) - sent) / 1e6, grid
@@ -112,7 +103,7 @@ def measure(binary, directory, persistent, send, visible):
             stats["warm_usable_ms"] = round((time.monotonic() - warm_started) * 1000, 2)
             QUIT["quit_application"](app.pid)
             assert app.wait(timeout=15) == 0
-        print(json.dumps(stats), flush=True)
+        return stats
     finally:
         profile.cleanup()
 
@@ -124,10 +115,16 @@ def main():
     args = parser.parse_args()
     send = MAC["sender"]()
     visible = BENCH["window_detector"]()
+    expected_grid = None
     for persistent in (False, True, True, False, False, True):
         with tempfile.TemporaryDirectory(prefix="uiterm-p29-m-", dir="/tmp") as path:
             binary = args.candidate if persistent else args.baseline
-            measure(binary.resolve(), Path(path), persistent, send, visible)
+            stats = measure(binary.resolve(), Path(path), persistent, send, visible)
+            if expected_grid is None:
+                expected_grid = stats["grid"]
+            elif stats["grid"] != expected_grid:
+                raise SystemExit(f'試行間でPTYサイズが異なります: {expected_grid} / {stats["grid"]}')
+            print(json.dumps(stats), flush=True)
 
 
 if __name__ == "__main__":
