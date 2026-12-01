@@ -8,7 +8,7 @@ GPUI（UI・端末描画）
   └─ ネイティブ版libghostty-vt ↔ Rustアダプター ↔ herdr-core ↔ PTY / CLI
 ```
 
-Rustを主要言語とする。herdr-coreがセッション状態の正となる。今後追加するWindow → Workspace → Tab → Paneのレイアウトと選択状態はuitermが所有する。設定・拡張は外部Node.jsでTypeScriptを実行し、JSON-RPC over stdioを介して接続する設計とする。開発環境はNixを使う。
+Rustを主要言語とする。herdr-coreがセッション状態の正となる。今後追加する共有Workspace → Tab → Paneのレイアウトと選択状態はuitermが所有し、Windowは表示先とする。GUIから独立したローカルセッションとWorkspaces / Agents / Tasksの表示は [ADR-0013](adr/0013-persistent-local-sessions.md)・[ADR-0014](adr/0014-workspace-sidebar-projections.md) の設計要件であり、現時点では未実装。設定・拡張は外部Node.jsでTypeScriptを実行し、JSON-RPC over stdioを介して接続する設計とする。開発環境はNixを使う。
 
 移行後の構成と引き継ぐ契約は [ADR-0010](adr/0010-evaluate-native-gpui-terminal.md) と [設計資料](plan/architecture.md) を参照。
 

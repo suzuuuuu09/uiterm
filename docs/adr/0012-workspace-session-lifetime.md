@@ -1,6 +1,7 @@
 # ADR-0012: ワークスペースの端末と専用coreの寿命
 
-- Status: Proposed
+- Status: Superseded
+- Superseded by: [ADR-0013](0013-persistent-local-sessions.md)、[ADR-0014](0014-workspace-sidebar-projections.md)
 - Date: 2026-11-30
 
 ## Context
