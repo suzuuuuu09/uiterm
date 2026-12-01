@@ -1,7 +1,7 @@
 //! Isolated `herdr-core` v0.1.22 Framed Mode client for the GPUI terminal.
 //!
 //! Strictly obeys AGENTS.md invariants:
-//! - Always spawns a dedicated `herdr-core` in a private `0700` directory and socket.
+//! - Uses dedicated `herdr-core` instances with private `0700` directories.
 //! - Never connects to the default Herdr socket or stops unrelated instances.
 //! - Separates user input (`FRAME_DATA`, kind 0) from VT auto-responses
 //!   (`FRAME_AUTOMATIC_INPUT`, kind 6) without ever falling back to `FRAME_DATA`.
@@ -20,17 +20,19 @@ use tokio::sync::mpsc;
 
 use crate::{
     os,
+    persistent::{Profile, Selection},
     settings::{DEFAULT_SCROLLBACK_LINES, MAX_SCROLLBACK_LINES},
     vt::valid_grid,
 };
 
 #[path = "../../native/herdr/process.rs"]
-mod process;
+pub(crate) mod process;
 
 #[doc(hidden)]
 pub use process::{SUPERVISOR_FLAG, run_supervisor};
 
-use process::{CORE_VERSION, CoreProcessError, CoreSupervisor, STOP_TIMEOUT};
+pub(crate) use process::CORE_VERSION;
+use process::{CoreProcessError, CoreSupervisor, STOP_TIMEOUT};
 pub const HEADER_LEN: usize = 9;
 pub const MAX_PAYLOAD_LEN: usize = 16 * 1024 * 1024;
 
@@ -431,6 +433,33 @@ impl HerdrOutputStream {
     }
 }
 
+pub(crate) fn run_params(opts: &mut HerdrStartOptions) -> Value {
+    if opts.wrap_iutf8
+        && let Some(argv) = opts.argv.take()
+    {
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(exe_str) = exe.to_str()
+        {
+            opts.argv = Some(os::wrap_argv_with_pty_iutf8_init(argv, exe_str));
+        } else {
+            opts.argv = Some(argv);
+        }
+    }
+
+    let mut params = serde_json::Map::new();
+    params.insert("size".into(), json!([opts.cols, opts.rows]));
+    if let Some(cmd_argv) = opts.argv.take() {
+        params.insert("argv".into(), json!(cmd_argv));
+    }
+    if let Some(cwd) = opts.cwd.take() {
+        params.insert("cwd".into(), json!(cwd));
+    }
+    if !opts.env.is_empty() {
+        params.insert("env".into(), json!(std::mem::take(&mut opts.env)));
+    }
+    Value::Object(params)
+}
+
 struct Attachment {
     address: String,
     channel: u32,
@@ -443,11 +472,13 @@ struct Attachment {
 pub type HerdrStartupResult =
     Result<(HerdrGuard, HerdrHandle, HerdrOutputStream), CoreProcessError>;
 
-/// Owns the dedicated Tokio runtime and isolated `herdr-core` daemon lifetime.
+/// Owns the attachment runtime and, for temporary sessions, the supervisor.
 pub struct HerdrGuard {
     runtime: Option<tokio::runtime::Runtime>,
     session: Option<IsolatedHerdrSession>,
-    supervisor: CoreSupervisor,
+    socket: PathBuf,
+    supervisor: Option<CoreSupervisor>,
+    persistent: Option<(Selection, String, std::fs::File)>,
 }
 
 impl HerdrGuard {
@@ -461,21 +492,63 @@ impl HerdrGuard {
         opts: HerdrStartOptions,
         executable: &Path,
     ) -> Result<(Self, HerdrHandle, HerdrOutputStream), CoreProcessError> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = Self::runtime()?;
+        let supervisor = runtime.block_on(CoreSupervisor::start(executable))?;
+        let socket = supervisor.endpoint().0.to_owned();
+        let session = runtime
+            .block_on(IsolatedHerdrSession::open(&socket, opts, None))
+            .map_err(|error| CoreProcessError::new("attach_failed", error))?;
+        Self::new(runtime, session, socket, Some(supervisor), None)
+    }
+
+    pub fn attach_persistent(opts: HerdrStartOptions, selection: Selection) -> HerdrStartupResult {
+        let runtime = Self::runtime()?;
+        let (profile, viewer, generation, session) = runtime
+            .block_on(async {
+                let profile = Profile::open(&selection.profile)?;
+                let viewer = profile.lock_viewer(&selection.operation)?;
+                let (generation, address) = profile.resolve(&selection.operation, None).await?;
+                let session =
+                    IsolatedHerdrSession::open(&profile.socket, opts, Some(&address)).await?;
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>((
+                    profile, viewer, generation, session,
+                ))
+            })
+            .map_err(|error| {
+                CoreProcessError::new("persistent_attach_failed", error.to_string())
+            })?;
+        Self::new(
+            runtime,
+            session,
+            profile.socket.clone(),
+            None,
+            Some((selection, generation, viewer)),
+        )
+    }
+
+    fn runtime() -> Result<tokio::runtime::Runtime, CoreProcessError> {
+        tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
-            .map_err(|e| CoreProcessError::new("runtime_failed", e.to_string()))?;
-        let supervisor = runtime.block_on(CoreSupervisor::start(executable))?;
-        let mut session = runtime
-            .block_on(IsolatedHerdrSession::open(supervisor.endpoint().0, opts))
-            .map_err(|error| CoreProcessError::new("attach_failed", error))?;
+            .map_err(|e| CoreProcessError::new("runtime_failed", e.to_string()))
+    }
+
+    fn new(
+        runtime: tokio::runtime::Runtime,
+        mut session: IsolatedHerdrSession,
+        socket: PathBuf,
+        supervisor: Option<CoreSupervisor>,
+        persistent: Option<(Selection, String, std::fs::File)>,
+    ) -> HerdrStartupResult {
         let (handle, stream) = Self::take_stream(&mut session)
             .map_err(|error| CoreProcessError::new("attach_failed", error))?;
         let guard = Self {
             runtime: Some(runtime),
             session: Some(session),
+            socket,
             supervisor,
+            persistent,
         };
         Ok((guard, handle, stream))
     }
@@ -500,24 +573,29 @@ impl HerdrGuard {
     ) -> Result<(HerdrHandle, HerdrOutputStream), String> {
         let runtime = self.runtime.as_ref().ok_or("herdr runtime is stopped")?;
         let session = self.session.as_mut().ok_or("herdr session is stopped")?;
-        let attachment = runtime
-            .block_on(async {
-                if let Some(connection) = session.connection.take() {
-                    connection.abort();
-                    let _ = connection.await;
+        let attachment = runtime.block_on(async {
+            if let Some(connection) = session.connection.take() {
+                connection.abort();
+                let _ = connection.await;
+            }
+            let profile;
+            if let Some((selection, generation, _)) = &self.persistent {
+                profile = Profile::open(&selection.profile).map_err(|error| error.to_string())?;
+                let (_, address) = profile
+                    .resolve(&selection.operation, Some(generation))
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if address != session.address {
+                    return Err("persistent terminal address changed".into());
                 }
-                tokio::time::timeout(
-                    Duration::from_secs(5),
-                    IsolatedHerdrSession::attach(
-                        self.supervisor.endpoint().0,
-                        opts,
-                        Some(&session.address),
-                        false,
-                    ),
-                )
-                .await
-            })
-            .map_err(|_| "herdr reattach timed out".to_string())??;
+            }
+            tokio::time::timeout(
+                STOP_TIMEOUT,
+                IsolatedHerdrSession::attach(&self.socket, opts, Some(&session.address), false),
+            )
+            .await
+            .map_err(|_| "herdr reattach timed out".to_string())?
+        })?;
         session.attach_channel = attachment.channel;
         session.automatic_input_supported = attachment.automatic_input;
         session.writer_tx = attachment.writer_tx;
@@ -528,15 +606,18 @@ impl HerdrGuard {
 
     #[doc(hidden)]
     pub fn socket_path(&self) -> &Path {
-        self.supervisor.endpoint().0
+        &self.socket
     }
 
     pub fn stop_blocking(&mut self) {
         drop(self.session.take());
-        self.supervisor.stop_blocking();
+        if let Some(supervisor) = &mut self.supervisor {
+            supervisor.stop_blocking();
+        }
         if let Some(rt) = self.runtime.take() {
             rt.shutdown_timeout(Duration::from_millis(500));
         }
+        drop(self.persistent.take());
     }
 }
 
@@ -556,11 +637,17 @@ struct IsolatedHerdrSession {
 }
 
 impl IsolatedHerdrSession {
-    async fn open(socket_path: &Path, opts: HerdrStartOptions) -> Result<Self, String> {
-        let attachment =
-            tokio::time::timeout(STOP_TIMEOUT, Self::attach(socket_path, opts, None, false))
-                .await
-                .map_err(|_| "herdr startup timed out".to_string())??;
+    async fn open(
+        socket_path: &Path,
+        opts: HerdrStartOptions,
+        address: Option<&str>,
+    ) -> Result<Self, String> {
+        let attachment = tokio::time::timeout(
+            STOP_TIMEOUT,
+            Self::attach(socket_path, opts, address, false),
+        )
+        .await
+        .map_err(|_| "herdr startup timed out".to_string())??;
 
         Ok(Self {
             address: attachment.address,
@@ -652,34 +739,11 @@ impl IsolatedHerdrSession {
             address.to_owned()
         } else {
             // 2. `terminal.run` over Framed Mode channel 0
-            if opts.wrap_iutf8
-                && let Some(argv) = opts.argv.take()
-            {
-                if let Ok(exe) = std::env::current_exe()
-                    && let Some(exe_str) = exe.to_str()
-                {
-                    opts.argv = Some(os::wrap_argv_with_pty_iutf8_init(argv, exe_str));
-                } else {
-                    opts.argv = Some(argv);
-                }
-            }
-
-            let mut run_params = serde_json::Map::new();
-            run_params.insert("size".into(), json!([opts.cols, opts.rows]));
-            if let Some(cmd_argv) = opts.argv {
-                run_params.insert("argv".into(), json!(cmd_argv));
-            }
-            if let Some(cwd) = opts.cwd {
-                run_params.insert("cwd".into(), json!(cwd));
-            }
-            if !opts.env.is_empty() {
-                run_params.insert("env".into(), json!(opts.env));
-            }
             let run_req = json!({
                 "jsonrpc": "2.0",
                 "id": 2,
                 "method": "terminal.run",
-                "params": Value::Object(run_params),
+                "params": run_params(&mut opts),
             });
             write_frame(
                 &mut write_half,
@@ -946,6 +1010,7 @@ mod tests {
                 wrap_iutf8: false,
                 ..HerdrStartOptions::default()
             },
+            None,
         )
         .await
         .expect("attach to isolated herdr-core");
