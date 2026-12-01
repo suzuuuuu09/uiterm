@@ -223,6 +223,20 @@ def verify(binary, directory, macos):
         assert profile.cli("kill", "lost")["state"] == "finished"
         print("run応答喪失をラベル照合で解決", flush=True)
 
+        holder_socket, = profile.root.glob("hc.holder.*.sock")
+        holder_record = profile.root / "st/herdr-core/uiterm" / holder_socket.name
+        backup = holder_record.with_suffix(".saved")
+        holder_record.rename(backup)
+        holder_record.mkdir()
+        try:
+            created = profile.cli("run", "record-error", "/bin/sleep", "120")
+            assert profile.cli("inspect", "record-error")["address"] == created["address"]
+        finally:
+            holder_record.rmdir()
+            backup.rename(holder_record)
+        assert profile.cli("kill", "record-error")["state"] == "finished"
+        print("holderの記録に失敗しても端末の作成結果を返す", flush=True)
+
         if macos:
             sender = runpy.run_path(str(REPO / "poc/herdr-session-sharing/macos.py"))["sender"]()
             visible = BENCH["window_detector"]()
@@ -345,12 +359,16 @@ def verify_endpoints(binary, directory):
         stale = profile.socket.stat()
         os.kill(previous["pid"], signal.SIGKILL)
         wait_for(lambda: not active(previous["pid"]), "停止したcoreが残存")
+        profile.cli("stop", success=False)
         assert profile.socket.stat() == stale
+        assert (profile.root / "st").is_dir()
         recovered = profile.cli("start")
         assert recovered["pid"] != previous["pid"]
         assert recovered["core"]["id"] == previous["core"]["id"]
         assert profile.socket.stat() != stale
-        print("未確認のソケットを保護し、確認済みの古いソケットから復旧", flush=True)
+        assert profile.cli("stop")["stopped"] is True
+        assert not (profile.root / "st").exists()
+        print("core不在時の状態を保持し、確認済みソケットから復旧して停止", flush=True)
     finally:
         profile.cleanup()
 

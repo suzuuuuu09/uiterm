@@ -287,6 +287,21 @@ impl Profile {
         Ok(clear)
     }
 
+    async fn record_holder_endpoints(&self) -> Result<()> {
+        for path in self.holder_endpoints()? {
+            let metadata = path.symlink_metadata()?;
+            if metadata.file_type().is_socket()
+                && metadata.uid() == unsafe { libc::geteuid() }
+                && timeout(RPC_TIMEOUT, UnixStream::connect(&path))
+                    .await?
+                    .is_ok()
+            {
+                fs::write(self.holder_record(&path), endpoint_id(&metadata))?;
+            }
+        }
+        Ok(())
+    }
+
     async fn create(&self, operation: &str, argv: &[String]) -> Result<Value> {
         validate_name(operation)?;
         let mut stream = self.start().await?;
@@ -318,16 +333,8 @@ impl Profile {
         let result = call(&mut stream, "terminal.run", params, RPC_TIMEOUT)
             .await
             .map_err(|error| format!("run {operation} unconfirmed ({error}); inspect it before creating another terminal"))?;
-        for path in self.holder_endpoints()? {
-            let metadata = path.symlink_metadata()?;
-            if metadata.file_type().is_socket()
-                && metadata.uid() == unsafe { libc::geteuid() }
-                && timeout(RPC_TIMEOUT, UnixStream::connect(&path))
-                    .await?
-                    .is_ok()
-            {
-                fs::write(self.holder_record(&path), endpoint_id(&metadata))?;
-            }
+        if let Err(error) = self.record_holder_endpoints().await {
+            eprintln!("uiterm: could not record holder endpoints: {error}");
         }
         Ok(result)
     }
