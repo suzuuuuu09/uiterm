@@ -15,6 +15,9 @@
 | 0009 | [TypeScript辞書による国際化](0009-typescript-dictionary-i18n.md)           | Superseded |
 | 0010 | [GPUIとネイティブ端末描画の採用](0010-evaluate-native-gpui-terminal.md)    | Accepted   |
 | 0011 | [GPUI単一端末の共通Action API](0011-gpui-terminal-actions.md)              | Accepted   |
+| 0012 | [ワークスペースの端末と専用coreの寿命](0012-workspace-session-lifetime.md) | Superseded |
+| 0013 | [GUIから独立したローカルセッションの維持](0013-persistent-local-sessions.md) | Accepted |
+| 0014 | [Workspace・Agent・TaskのGUI表示の分離](0014-workspace-sidebar-projections.md) | Accepted |
 
 ## 運用
 

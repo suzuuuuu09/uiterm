@@ -1,6 +1,6 @@
 # 開発状況
 
-2026-11-30時点。GPUIを正式採用した。[ADR-0010](adr/0010-evaluate-native-gpui-terminal.md) を参照。
+製品実装は2026-11-30時点、Phase 3の設計判断は2026-12-01時点。GPUIを正式採用した。[ADR-0010](adr/0010-evaluate-native-gpui-terminal.md) を参照。
 
 | Phase                | 状態                                           |
 | -------------------- | ---------------------------------------------- |
@@ -9,8 +9,12 @@
 | 2 ターミナル         | 完了                                           |
 | 3 ワークスペース     | 着手可能                                       |
 | 4 カスタマイズ       | 未着手。設定ランタイムのPoCあり                |
-| 5 AIエージェント管理 | 未着手                                         |
+| 5 AIエージェント・タスク管理 | 未着手                                         |
 | 6 MVP                | 未完成                                         |
+
+## Phase 3の設計判断（2026-12-01）
+
+GUI終了後の実行維持、共有Workspace、Workspaces / Agents / Tasksの3モードを採用する。[ADR-0013](adr/0013-persistent-local-sessions.md)・[ADR-0014](adr/0014-workspace-sidebar-projections.md)・[実装計画](plan/phase3-workspace.md) を参照。Phase 3の製品実装・PoC・実機検証は未着手として扱う。現在のPhase 2の終了挙動は変更されていない。
 
 ## 実装状況
 
